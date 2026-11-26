@@ -3456,15 +3456,15 @@ except ImportError as error:
     print(f"FAIL: the sibling consent source cannot be imported: {error}")
 else:
     background = [
-        {analyze_quiz.STUDENT: "Ann", analyze_quiz.LOGIN_COLUMN: "ann@kth.se",
-         analyze_quiz.CONSENT: "True"},
-        {analyze_quiz.STUDENT: "Bo", analyze_quiz.LOGIN_COLUMN: "bo@kth.se",
-         analyze_quiz.CONSENT: "False"},
+        {analyze_quiz.STUDENT: "Student One",
+         analyze_quiz.LOGIN_COLUMN: "stu001", analyze_quiz.CONSENT: "True"},
+        {analyze_quiz.STUDENT: "Student Two",
+         analyze_quiz.LOGIN_COLUMN: "stu002", analyze_quiz.CONSENT: "False"},
     ]
-    report = [{STUDENT: "Ann", LOGIN_COLUMN: "ann@kth.se", "1: Q": "x"},
-              {STUDENT: "Bo", LOGIN_COLUMN: "bo@kth.se", "1: Q": "y"}]
+    report = [{STUDENT: "Student One", LOGIN_COLUMN: "stu001", "1: Q": "x"},
+              {STUDENT: "Student Two", LOGIN_COLUMN: "stu002", "1: Q": "y"}]
     kept = filter_consent(report, analyze_quiz.consenting(background))
-    if [student_of(row) for row in kept] != ["ann@kth.se"]:
+    if [student_of(row) for row in kept] != ["stu001"]:
         failures += 1
         print("FAIL: the sibling consent set does not drop the student"
               " who answered no")
