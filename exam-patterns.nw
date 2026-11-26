@@ -1704,5 +1704,1314 @@ def test_a_withdrawn_consent_disappears_on_rerun(tmp_path):
   assert "stu001" in text and "stu002" not in text
 @
 
+\section{The analysis}
+\label{sec:analysis}
+
+The analyse stage reads [[analysis.csv]] and nothing else, and writes
+aggregate tables only.
+It uses [[pandas]] for the table, [[scipy]] for the rank statistics
+and the exact tests, and [[statsmodels]] for the regressions and the
+Benjamini--Hochberg correction; these are the packages the
+[[.venv]] of the Makefile installs.
+
+<<imports>>=
+import warnings
+
+import numpy as np
+import pandas as pd
+from scipy import stats
+import statsmodels.api as sm
+import statsmodels.formula.api as smf
+from statsmodels.stats.multitest import multipletests
+@
+
+\subsection{Small counts}
+
+Every count the analysis prints passes through one helper, which
+prints a count of one to four as \enquote{$<5$}.
+A suppressed cell is not hidden yet if its row or column total is
+printed and every other cell of that row or column is visible: the
+total minus the others gives it back.
+So a table of counts also passes through [[suppression_mask]], which
+hides a second cell --- the smallest non-zero visible one --- in every
+row or column that has exactly one hidden cell, and repeats until no
+such row or column remains, since each new hidden cell can leave
+another line with one.
+If a line has no other cell to hide, its total must go, and the mask
+says so.
+
+<<constants>>=
+SMALL_COUNTS = range(1, 5)
+<<functions>>=
+def count_text(n, tex=True):
+    """Return a count as text, '<5' for one to four."""
+    if n is None or (isinstance(n, float) and math.isnan(n)):
+        return "---"
+    n = int(n)
+    if n in SMALL_COUNTS:
+        return "$<5$" if tex else "<5"
+    return str(n)
+
+
+def suppression_mask(table, row_totals=True, column_totals=True):
+    """Return (hidden cells, hidden totals) for a table of counts.
+
+    `hidden cells` has the shape of `table`, True where a cell must be
+    printed as '<5'; `hidden totals` holds ('row', i) or ('column', j)
+    for totals that must not be printed.
+    """
+    hidden = [[n in SMALL_COUNTS for n in row] for row in table]
+    totals = set()
+    lines = []
+    if row_totals:
+        lines += [("row", i, [(i, j) for j in range(len(table[i]))])
+                  for i in range(len(table))]
+    if column_totals and table:
+        lines += [("column", j, [(i, j) for i in range(len(table))])
+                  for j in range(len(table[0]))]
+    changed = True
+    while changed:
+        changed = False
+        for kind, index, cells in lines:
+            if sum(hidden[i][j] for i, j in cells) != 1:
+                continue
+            visible = [(table[i][j] == 0, table[i][j], (i, j))
+                       for i, j in cells if not hidden[i][j]]
+            if visible:
+                _, _, (i, j) = min(visible)
+                hidden[i][j] = changed = True
+            elif (kind, index) not in totals:
+                totals.add((kind, index))
+    return hidden, totals
+@
+
+The helper is checked over every count from 0 to 200, and the mask on
+random tables: no visible cell may hold one to four, and no printed
+total may leave exactly one hidden cell in its line.
+The second property is the one that makes secondary suppression work,
+so it is checked as a property rather than on one example.
+
+<<test functions>>=
+def test_count_text_never_prints_one_to_four():
+  for n in range(201):
+    text = count_text(n)
+    assert text not in {"1", "2", "3", "4"}
+    assert (text == "$<5$") == (1 <= n <= 4)
+
+
+def test_suppression_leaves_no_line_with_one_hidden_cell():
+  generator = random.Random(2)
+  for _ in range(500):
+    rows, columns = generator.randint(1, 4), generator.randint(2, 5)
+    table = [[generator.choice([0, 1, 2, 3, 6, 9, 20])
+              for _ in range(columns)] for _ in range(rows)]
+    hidden, totals = suppression_mask(table)
+    for i in range(rows):
+      for j in range(columns):
+        if 1 <= table[i][j] <= 4:
+          assert hidden[i][j]
+    for i in range(rows):
+      if ("row", i) not in totals:
+        assert sum(hidden[i]) != 1
+    for j in range(columns):
+      if ("column", j) not in totals:
+        assert sum(hidden[i][j] for i in range(rows)) != 1
+@
+
+\subsection{Writing tables}
+
+Every table is a \LaTeX{} [[table]] float with a caption that says
+what the rows and columns are and how many students they cover, so
+that it can be read on its own when the report copies it.
+One helper writes the float; the callers pass the rows already as
+text.
+
+<<functions>>=
+def write_table(path, caption, label, header, rows, columns=None):
+    """Write a LaTeX table float with a booktabs tabular to `path`."""
+    columns = columns or "l" + "r" * (len(header) - 1)
+    lines = ["\\begin{table}", f"  \\caption{{{caption}}}",
+             f"  \\label{{{label}}}", "  \\centering", "  \\small",
+             f"  \\begin{{tabular}}{{{columns}}}", "    \\toprule",
+             "    " + " & ".join(header) + " \\\\", "    \\midrule"]
+    for row in rows:
+        if row == "midrule":
+            lines.append("    \\midrule")
+        else:
+            lines.append("    " + " & ".join(str(c) for c in row) + " \\\\")
+    lines += ["    \\bottomrule", "  \\end{tabular}", "\\end{table}", ""]
+    with open(path, "w", encoding="utf-8") as outfile:
+        outfile.write("\n".join(lines))
+
+
+def tex_escape(text):
+    """Return `text` with LaTeX's special characters escaped."""
+    return re.sub(r"([_&%#$])", r"\\\1", str(text))
+@
+
+\subsection{The predictors and their hypotheses}
+
+The predictors are listed once, each with its hypothesis (or
+\enquote{expl.} for exploratory) and the sign the hypothesis expects;
+every table and the summary iterate over this list, so a predictor
+cannot appear in one table and be forgotten in another.
+The end-of-course concept quiz is described, not tested, and is listed
+apart.
+
+<<constants>>=
+PREDICTORS = [
+    ("programmed_before", "H4", +1), ("confidence", "H4", +1),
+    ("deep", "H1", +1), ("surface", "H1", -1),
+    ("labs_done", "H2", +1), ("labs_on_time", "H2", +1),
+    ("first_try_labs", "H2", +1), ("lab_resubmissions", "H2", -1),
+    ("failed_once", "H2", -1), ("excel_done", "H2", +1),
+    ("excel_first_try", "H2", +1),
+    ("practice_tried", "H3", +1), ("practice_attempts", "H3", +1),
+    ("ep3_first_right", "H3", +1), ("practice_passed", "H3", +1),
+    ("days_first_practice", "H3", +1),
+    ("practice_first_right", "H3", +1), ("practice_gain", "H3", +1),
+    ("deep_motive", "expl.", 0), ("deep_strategy", "expl.", 0),
+    ("surface_motive", "expl.", 0), ("surface_strategy", "expl.", 0),
+    ("debug_pre", "expl.", 0), ("terminal_pre", "expl.", 0),
+    ("concept_mid", "expl.", 0),
+    ("funcvars_after", "expl.", 0), ("conditionals_after", "expl.", 0),
+    ("types_after", "expl.", 0), ("repetitions_after", "expl.", 0),
+    ("tracing_after", "expl.", 0), ("classes_before", "expl.", 0),
+    ("classes_after", "expl.", 0), ("classes_gain", "expl.", 0),
+    ("containers_after", "expl.", 0), ("files_before", "expl.", 0),
+    ("files_after", "expl.", 0),
+    ("notes_opened", "expl.", 0), ("videos_opened", "expl.", 0),
+    ("page_views", "expl.", 0), ("participations", "expl.", 0),
+    ("regular", "expl.", 0),
+]
+DESCRIBED_ONLY = ["concepts_end"]
+VERSIONS = {"": "as graded", "_q20": "question 20 credited"}
+<<functions>>=
+def present_predictors(df):
+    """Return the PREDICTORS whose column exists and has some values."""
+    return [(name, hypothesis, sign)
+            for name, hypothesis, sign in PREDICTORS
+            if name in df and df[name].notna().any()]
+
+
+def is_binary(series):
+    """Return whether a column holds only 0 and 1 (besides missing)."""
+    return set(series.dropna().unique()) <= {0, 1}
+@
+
+\subsection{Flow and instruments}
+
+The flow table partitions the consenting students by how far they got,
+once per outcome version, beside the all-student counts kept by the
+fetch; the counts pass through the suppression mask with the number
+of consenters as each row's total.
+
+<<functions>>=
+def flow_table(df, check, out):
+    """Write flow.tex and return the flow counts."""
+    counts = {suffix: [int((df[f"status{suffix}"] == s).sum())
+                       for s in STATUSES] for suffix in VERSIONS}
+    table = [counts[s] for s in VERSIONS]
+    hidden, totals = suppression_mask(table, column_totals=False)
+    rows = []
+    for k, (suffix, label) in enumerate(VERSIONS.items()):
+        cells = ["$<5$" if hidden[k][j] else count_text(n)
+                 for j, n in enumerate(table[k])]
+        total = "---" if ("row", k) in totals else len(df)
+        rows.append([label] + cells + [total])
+    write_table(
+        os.path.join(out, "flow.tex"),
+        f"How far the consenting students of DD1317 (prgi26) got towards"
+        f" the computer exam of 26 November 2026, as graded and with"
+        f" question~20 credited to all.  Registered means enrolled as a"
+        f" student in the exam's Canvas room.  Of all"
+        f" {check.get('enrolled', '?')} students enrolled in the course,"
+        f" the columns count those who consented to research (the last"
+        f" column).  For comparison, all students who wrote:"
+        f" {check['wrote']} wrote, {check['passed']} passed as graded,"
+        f" {check['passed_q20']} with question~20 credited.",
+        "tab:patterns-flow",
+        ["Outcome version"] + [s.capitalize() for s in STATUSES]
+        + ["Consented"],
+        rows,
+    )
+    return counts
+@
+
+The instrument table counts, for each instrument, how many consenting
+students have it, and how many of those who wrote the exam do; these
+are the $n$ every later table is bounded by.
+
+<<constants>>=
+INSTRUMENTS = [
+    ("Background quiz", "programmed_before"),
+    ("R-SPQ-2F, course start (complete)", "deep"),
+    ("Debugging pre-quiz", "debug_pre"),
+    ("Terminal pre-quiz", "terminal_pre"),
+    ("All five catch-up concept quizzes", "concept_mid"),
+    ("Classes and dictionaries, before", "classes_before"),
+    ("Classes and dictionaries, after", "classes_after"),
+    ("Containers, after", "containers_after"),
+    ("Files, before", "files_before"),
+    ("Files, after", "files_after"),
+    ("End-of-course concept quiz", "concepts_end"),
+    ("Lab 3 or 6 handed in", "first_try_labs"),
+    ("A practice exam used", "practice_tried"),
+    ("Practice exam 3, first attempt", "ep3_first_right"),
+    ("FeedbackFruits progress", "notes_opened"),
+    ("Canvas page views", "page_views"),
+]
+<<functions>>=
+def instrument_counts(df):
+    """Return [(instrument, n consenting, n of those who wrote)]."""
+    wrote = df["pass"].notna() if "pass" in df else df["login"].isna()
+    result = []
+    for label, column in INSTRUMENTS:
+        if column not in df:
+            result.append((label, 0, 0))
+            continue
+        have = df[column].notna()
+        if column == "practice_tried":
+            have = df[column] == 1
+        result.append((label, int(have.sum()), int((have & wrote).sum())))
+    return result
+
+
+def instrument_table(df, out):
+    """Write instruments.tex and return the counts."""
+    counts = instrument_counts(df)
+    write_table(
+        os.path.join(out, "instruments.tex"),
+        f"The number of consenting students (of {len(df)}) who have each"
+        f" instrument, and the number of those who also wrote the exam"
+        f" (of {int(df['pass'].notna().sum())}).",
+        "tab:patterns-instruments",
+        ["Instrument", "Consenting", "Wrote the exam"],
+        [[label, count_text(n), count_text(w)] for label, n, w in counts],
+        columns="lrr",
+    )
+    return counts
+@
+
+\subsection{What the lab histories support}
+
+This table repeats the probe of \cref{sec:labs} on the consenting
+students: for each Canvas-graded lab, how the students' histories fall
+into accepted at the first submission, graded fail at some version,
+resubmitted before the first grading, pending, and not handed in
+before the exam.
+
+<<functions>>=
+def lab_history_table(df, out):
+    """Write lab-history.tex and return the counts per lab."""
+    labs = FIRST_TRY_LABS + list(EXCEL_LABS)
+    table = []
+    for name in labs:
+        first = df[f"{name}_first_try"]
+        failed = df[f"{name}_failed_once"] == 1
+        submitted = df[f"{name}_submitted"] == 1
+        table.append([
+            int((first == 1).sum()),
+            int(((first == 0) & failed).sum()),
+            int(((first == 0) & ~failed).sum()),
+            int((submitted & first.isna()).sum()),
+            int((~submitted).sum()),
+        ])
+    hidden, totals = suppression_mask(table, column_totals=False)
+    rows = [[name.replace("lab", "Lab ").replace("excel", "Excel lab ")]
+            + ["$<5$" if hidden[i][j] else count_text(n)
+               for j, n in enumerate(table[i])]
+            + ["---" if ("row", i) in totals else len(df)]
+            for i, name in enumerate(labs)]
+    write_table(
+        os.path.join(out, "lab-history.tex"),
+        f"What the submission histories of the Canvas-graded labs show,"
+        f" for the {len(df)} consenting students.  Accepted: the first"
+        f" version was graded pass.  Failed: some version was graded"
+        f" fail.  Resubmitted: a later version came before the first was"
+        f" graded, which may follow oral feedback or the student's own"
+        f" correction.  Pending: one ungraded version.  Only versions"
+        f" submitted before the exam count.  The FeedbackFruits labs"
+        f" (0, 1, 2, 4, 5) keep no such history and are not shown.",
+        "tab:patterns-lab-history",
+        ["Lab", "Accepted", "Failed", "Resubmitted", "Pending",
+         "Not handed in", "Total"],
+        rows,
+    )
+    return dict(zip(labs, table))
+@
+
+\subsection{Descriptives}
+
+The descriptive table shows each predictor in the students who failed
+and those who passed: the median and interquartile range of an ordinal
+or continuous predictor, the share with the value~1 of a binary one.
+A group statistic is printed only for a group of at least five
+students; a share only when both the students with and without the
+value number at least five, since the group size and the share would
+otherwise give a small count back.
+
+<<constants>>=
+MIN_GROUP = 5
+<<functions>>=
+def describe(values):
+    """Return 'median [Q1, Q3]' of a numeric series, or '---' if small."""
+    values = values.dropna()
+    if len(values) < MIN_GROUP:
+        return "---"
+    q1, median, q3 = np.percentile(values, [25, 50, 75])
+    return f"{median:.2f} [{q1:.2f}, {q3:.2f}]"
+
+
+def describe_binary(values):
+    """Return the share of ones as a percentage, or '---' if revealing."""
+    values = values.dropna()
+    ones = int((values == 1).sum())
+    if ones < MIN_GROUP or len(values) - ones < MIN_GROUP:
+        return "---"
+    return f"{100 * ones / len(values):.0f}\\,\\%"
+
+
+def descriptive_table(df, suffix, out):
+    """Write descriptives<suffix>.tex for the students who wrote."""
+    wrote = df[df[f"pass{suffix}"].notna()]
+    groups = [wrote[wrote[f"pass{suffix}"] == k] for k in (0, 1)]
+    rows = []
+    names = [p[0] for p in present_predictors(df)] + [
+        c for c in DESCRIBED_ONLY if c in df]
+    for name in names:
+        binary = is_binary(df[name])
+        cells = [describe_binary(g[name]) if binary else describe(g[name])
+                 for g in groups]
+        rows.append([tex_escape(name)]
+                    + [count_text(g[name].notna().sum()) for g in groups]
+                    + cells)
+    write_table(
+        os.path.join(out, f"descriptives{suffix or '_graded'}.tex"),
+        f"The predictors among the {len(wrote)} consenting students who"
+        f" wrote the exam, by outcome ({VERSIONS[suffix]}): the number of"
+        f" students with the predictor, and its median [first quartile,"
+        f" third quartile], or for a binary predictor the share with"
+        f" value~1.  --- marks a statistic withheld for a group under"
+        f" five.  Shares of quiz points are 0--1.",
+        f"tab:patterns-descriptives{suffix}",
+        ["Predictor", "$n$ failed", "$n$ passed", "Failed", "Passed"],
+        rows,
+    )
+@
+
+\subsection{Effect sizes}
+
+Against [[pass]], an ordinal or continuous predictor gets the
+rank-biserial correlation, computed from the Mann--Whitney $U$ of the
+passers' values against the failers' as $2U/(n_1 n_0) - 1$: it is $+1$
+when every passer has a higher value than every failer, $-1$ in the
+opposite case and $0$ when the two groups are evenly mixed.
+A binary predictor gets the risk difference, the pass rate with the
+value~1 minus the pass rate with~0.
+Against [[total_right]], every predictor gets Spearman's rank
+correlation.
+% TO BACK: the rank-biserial correlation from U, the risk difference,
+% Spearman's rho, as effect sizes.
+
+<<functions>>=
+def rank_biserial(passed, failed):
+    """Return the rank-biserial correlation of two samples, or nan."""
+    if len(passed) == 0 or len(failed) == 0:
+        return float("nan")
+    u = stats.mannwhitneyu(passed, failed, alternative="two-sided").statistic
+    return 2 * u / (len(passed) * len(failed)) - 1
+
+
+def risk_difference(x, y):
+    """Return P(y=1 | x=1) - P(y=1 | x=0), or nan if a group is empty."""
+    x, y = np.asarray(x), np.asarray(y)
+    if not (x == 1).any() or not (x == 0).any():
+        return float("nan")
+    return y[x == 1].mean() - y[x == 0].mean()
+
+
+def spearman(x, y):
+    """Return Spearman's rho, or nan if either side is constant."""
+    if len(set(x)) < 2 or len(set(y)) < 2:
+        return float("nan")
+    return stats.spearmanr(x, y).statistic
+@
+
+The checks use samples where the answer is known by construction:
+complete separation in each direction, identical groups, and a risk
+difference that can be read off.
+
+<<test functions>>=
+def test_rank_biserial_extremes():
+  assert rank_biserial([5, 6, 7], [1, 2, 3]) == pytest.approx(1)
+  assert rank_biserial([1, 2, 3], [5, 6, 7]) == pytest.approx(-1)
+  assert rank_biserial([1, 2, 3], [1, 2, 3]) == pytest.approx(0)
+
+
+def test_risk_difference():
+  x = [1, 1, 1, 1, 0, 0, 0, 0]
+  y = [1, 1, 1, 0, 1, 0, 0, 0]
+  assert risk_difference(x, y) == pytest.approx(0.75 - 0.25)
+@
+
+\subsection{The bivariate tables}
+
+For each predictor, the students who wrote and have the predictor
+enter; the effect size gets a percentile bootstrap interval from 2000
+resamples of those students, with a fixed seed so that a rerun prints
+the same interval; resamples where the statistic is undefined (all
+passers, say) are skipped.
+The $p$-values come from the test that matches each effect size:
+Mann--Whitney for the rank-biserial correlation, Fisher's exact test
+for the risk difference, the test of Spearman's correlation.
+The Benjamini--Hochberg $q$-values are computed over the rows of each
+column, as a flag for which rows could be noise among this many, not
+as a decision.
+A binary predictor whose smaller value is held by fewer than five
+students gets no statistic, since the risk difference over so few is
+both unstable and close to revealing them.
+% TO BACK: percentile bootstrap; Benjamini--Hochberg as a screening
+% flag.
+
+<<constants>>=
+BOOTSTRAP = 2000
+SEED = 20261126
+<<functions>>=
+def bootstrap_interval(statistic, columns, rng, resamples=None):
+    """Return the 95 % percentile interval of `statistic` over resamples.
+
+    `columns` are equal-length arrays resampled together by student;
+    `resamples` defaults to BOOTSTRAP.
+    """
+    resamples = resamples or BOOTSTRAP
+    n = len(columns[0])
+    values = []
+    for _ in range(resamples):
+        index = rng.integers(0, n, n)
+        value = statistic(*(c[index] for c in columns))
+        if not math.isnan(value):
+            values.append(value)
+    if len(values) < resamples / 2:
+        return float("nan"), float("nan")
+    return tuple(np.percentile(values, [2.5, 97.5]))
+
+
+def association(x, y, kind, rng):
+    """Return (effect, low, high, p) of predictor x with outcome y.
+
+    `kind` is 'pass' (rank-biserial or risk difference) or 'total'
+    (Spearman).
+    """
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    binary = set(np.unique(x)) <= {0.0, 1.0}
+    if binary and min((x == 1).sum(), (x == 0).sum()) < MIN_GROUP:
+        return (float("nan"),) * 4
+    if kind == "total":
+        effect = spearman(x, y)
+        p = stats.spearmanr(x, y).pvalue if not math.isnan(effect) \
+            else float("nan")
+        low, high = bootstrap_interval(spearman, [x, y], rng)
+    elif binary:
+        effect = risk_difference(x, y)
+        table = [[int(((x == a) & (y == b)).sum()) for b in (1, 0)]
+                 for a in (1, 0)]
+        p = stats.fisher_exact(table).pvalue
+        low, high = bootstrap_interval(risk_difference, [x, y], rng)
+    else:
+        def statistic(xs, ys):
+            return rank_biserial(xs[ys == 1], xs[ys == 0])
+        effect = statistic(x, y)
+        p = (stats.mannwhitneyu(x[y == 1], x[y == 0]).pvalue
+             if (y == 1).any() and (y == 0).any() else float("nan"))
+        low, high = bootstrap_interval(statistic, [x, y], rng)
+    return effect, low, high, p
+@
+
+The bootstrap and the association are checked on a synthetic cohort
+in which the predictor determines passing: the effect is then strongly
+positive with an interval above zero, and a predictor of pure noise
+gets an interval that straddles zero.
+
+<<test helpers>>=
+def synthetic_cohort(n=80, seed=3):
+  """Return a DataFrame of invented students with known associations."""
+  rng = np.random.default_rng(seed)
+  skill = rng.normal(size=n)
+  noise = rng.normal(size=n)
+  total = np.clip(np.round(12 + 4 * skill + rng.normal(size=n)), 0, 21)
+  return pd.DataFrame({
+    "login": [f"stu{i:03d}" for i in range(n)],
+    "skill": skill, "noise": noise,
+    "pass": (total >= 12).astype(float), "total_right": total,
+    "pass_q20": (total >= 11).astype(float), "total_right_q20": total + 1,
+  })
+@
+
+<<test functions>>=
+def test_association_finds_a_real_one_and_not_noise():
+  cohort = synthetic_cohort()
+  rng = np.random.default_rng(0)
+  effect, low, high, p = association(cohort["skill"], cohort["pass"],
+                                     "pass", rng)
+  assert effect > 0.5 and low > 0 and p < 0.001
+  effect, low, high, p = association(cohort["noise"], cohort["pass"],
+                                     "pass", rng)
+  assert low < 0 < high
+  effect, low, high, p = association(cohort["skill"],
+                                     cohort["total_right"], "total", rng)
+  assert effect > 0.7 and low > 0.5
+@
+
+The table function runs the association for every present predictor
+and both outcome columns, adds the $q$-values, and writes the table;
+it returns the numbers so that the summary can compare the two
+outcome versions.
+
+<<functions>>=
+def bivariate(df, suffix):
+    """Return {predictor: {hypothesis, sign, n, pass:(...), total:(...)}}."""
+    rng = np.random.default_rng(SEED)
+    wrote = df[df[f"pass{suffix}"].notna()]
+    results = {}
+    for name, hypothesis, sign in present_predictors(df):
+        rows = wrote[[name, f"pass{suffix}", f"total_right{suffix}"]
+                     ].dropna()
+        results[name] = {
+            "hypothesis": hypothesis, "sign": sign, "n": len(rows),
+            "pass": association(rows[name], rows[f"pass{suffix}"],
+                                "pass", rng),
+            "total": association(rows[name],
+                                 rows[f"total_right{suffix}"],
+                                 "total", rng),
+        }
+    for kind in ("pass", "total"):
+        names = [n for n in results
+                 if not math.isnan(results[n][kind][3])]
+        if names:
+            q = multipletests([results[n][kind][3] for n in names],
+                              method="fdr_bh")[1]
+            for name, value in zip(names, q):
+                results[name][f"q_{kind}"] = value
+    return results
+
+
+def number(value, digits=2):
+    """Return a number with `digits` decimals, '---' for nan or None."""
+    if value is None or (isinstance(value, float) and math.isnan(value)):
+        return "---"
+    return f"{value:.{digits}f}".replace("-", "$-$")
+
+
+def p_text(value):
+    """Return a p- or q-value as text."""
+    if value is None or math.isnan(value):
+        return "---"
+    return "$<0.001$" if value < 0.001 else f"{value:.3f}"
+
+
+def bivariate_table(results, df, suffix, out):
+    """Write bivariate<suffix>.tex from `bivariate` results."""
+    rows = []
+    for name, r in results.items():
+        cells = [tex_escape(name), r["hypothesis"], count_text(r["n"])]
+        for kind in ("pass", "total"):
+            effect, low, high, p = r[kind]
+            cells += [f"{number(effect)} [{number(low)}, {number(high)}]",
+                      p_text(p), p_text(r.get(f"q_{kind}", float("nan")))]
+        rows.append(cells)
+    write_table(
+        os.path.join(out, f"bivariate{suffix or '_graded'}.tex"),
+        f"Bivariate associations of each predictor with the exam outcome"
+        f" ({VERSIONS[suffix]}) among the consenting students who wrote"
+        f" the exam and have the predictor ($n$).  Against passing: the"
+        f" rank-biserial correlation for an ordinal or continuous"
+        f" predictor, the risk difference (pass rate with value 1 minus"
+        f" with 0) for a binary one; against the number of questions"
+        f" right (0--21): Spearman's rank correlation.  Brackets: 95\\,\\%"
+        f" percentile bootstrap interval ({BOOTSTRAP} resamples).  $p$:"
+        f" Mann--Whitney, Fisher's exact or Spearman test; $q$:"
+        f" Benjamini--Hochberg over the column, a screening flag.  H:"
+        f" the hypothesis the predictor belongs to, expl.\\ for"
+        f" exploratory.  --- marks a statistic withheld because a group"
+        f" has fewer than five students or is undefined.",
+        f"tab:patterns-bivariate{suffix}",
+        ["Predictor", "H", "$n$", "Pass: effect [CI]", "$p$", "$q$",
+         "Right: $\\rho$ [CI]", "$p$", "$q$"],
+        rows,
+    )
+@
+
+\subsection{The fixed models}
+
+The models are fitted on complete cases among the students who wrote.
+Continuous predictors are standardised over those cases, binary ones
+are left as 0/1, so a logistic coefficient is the change in the log
+odds per standard deviation or for having the value~1.
+A logistic fit is first tried with separation turned into an error:
+[[statsmodels]] warns when the outcome is perfectly predicted by the
+predictors, and an estimate after that warning is not a finite odds
+ratio.
+A fit that does not converge is reported as such too.
+The linear model of the number right uses HC3 standard errors.
+% TO BACK: logistic regression and separation; HC3 robust errors.
+
+<<constants>>=
+MODELS = {
+    "A": ["programmed_before", "deep", "surface"],
+    "B": ["programmed_before", "deep", "surface", "concept_mid",
+          "labs_on_time", "first_try_labs"],
+    "Preparation": ["practice_attempts", "ep3_first_right"],
+}
+<<functions>>=
+def design(df, predictors):
+    """Return the design matrix with standardised continuous columns."""
+    columns = {}
+    for name in predictors:
+        values = df[name].astype(float)
+        if not is_binary(values) and values.std() > 0:
+            values = (values - values.mean()) / values.std()
+        columns[name] = values
+    return sm.add_constant(pd.DataFrame(columns, index=df.index))
+
+
+def fit_logit(y, x):
+    """Return (fit or None, note) of a logistic regression."""
+    from statsmodels.tools.sm_exceptions import (
+        PerfectSeparationError,
+        PerfectSeparationWarning,
+    )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", PerfectSeparationWarning)
+        warnings.simplefilter("ignore", RuntimeWarning)
+        try:
+            fit = sm.Logit(y, x).fit(disp=0, maxiter=200)
+        except (PerfectSeparationError, PerfectSeparationWarning):
+            return None, "separation: the outcome is perfectly predicted"
+        except np.linalg.LinAlgError as error:
+            return None, f"singular design: {error}"
+    if not fit.mle_retvals.get("converged", False):
+        return None, "did not converge"
+    return fit, ""
+
+
+def fit_model(df, predictors, suffix):
+    """Return the logistic and linear fits of one model, with notes."""
+    columns = predictors + [f"pass{suffix}", f"total_right{suffix}"]
+    data = df[df[f"pass{suffix}"].notna()][columns].dropna()
+    x = design(data, predictors)
+    logit, note = fit_logit(data[f"pass{suffix}"], x)
+    ols = sm.OLS(data[f"total_right{suffix}"], x).fit(cov_type="HC3")
+    return {"n": len(data), "events": int(data[f"pass{suffix}"].sum()),
+            "logit": logit, "note": note, "ols": ols}
+@
+
+The separation check is tested on a cohort where one predictor splits
+passers from failers exactly: the logistic fit must be refused with a
+note, and the linear fit must still be made.
+
+<<test functions>>=
+def test_separation_is_reported_not_forced():
+  cohort = synthetic_cohort()
+  cohort["perfect"] = cohort["pass"]
+  result = fit_model(cohort, ["perfect", "noise"], "")
+  assert result["logit"] is None and "separation" in result["note"]
+  assert result["ols"] is not None
+
+
+def test_a_proper_model_fits():
+  cohort = synthetic_cohort()
+  result = fit_model(cohort, ["skill", "noise"], "")
+  assert result["logit"] is not None and result["note"] == ""
+  assert result["logit"].params["skill"] > 0
+@
+
+The model table shows, for each model and outcome version, the odds
+ratio of each predictor with its 95\,\% interval and $p$, and the
+linear coefficient with its interval and $p$.
+
+<<functions>>=
+def model_rows(fit, predictors):
+    """Return table rows for one model fit."""
+    rows = []
+    for name in predictors:
+        cells = [tex_escape(name)]
+        logit = fit["logit"]
+        if logit is not None:
+            low, high = np.exp(logit.conf_int().loc[name])
+            cells += [f"{number(math.exp(logit.params[name]))}"
+                      f" [{number(low)}, {number(high)}]",
+                      p_text(logit.pvalues[name])]
+        else:
+            cells += ["---", "---"]
+        ols = fit["ols"]
+        low, high = ols.conf_int().loc[name]
+        cells += [f"{number(ols.params[name])}"
+                  f" [{number(low)}, {number(high)}]",
+                  p_text(ols.pvalues[name])]
+        rows.append(cells)
+    return rows
+
+
+def model_table(df, out):
+    """Write models.tex and return the fits."""
+    fits, rows = {}, []
+    for model, predictors in MODELS.items():
+        predictors = [p for p in predictors if p in df]
+        for suffix, label in VERSIONS.items():
+            fit = fit_model(df, predictors, suffix)
+            fits[(model, suffix)] = fit
+            pseudo = (number(fit["logit"].prsquared)
+                      if fit["logit"] is not None else "---")
+            note = f"; logistic: {fit['note']}" if fit["note"] else ""
+            rows.append([f"\\multicolumn{{5}}{{l}}{{Model {model},"
+                         f" {label}: $n={fit['n']}$, passed"
+                         f" {count_text(fit['events'])}, pseudo-$R^2$"
+                         f" {pseudo}, $R^2$ {number(fit['ols'].rsquared)}"
+                         f"{tex_escape(note)}}}"])
+            rows += model_rows(fit, predictors)
+            rows.append("midrule")
+    if rows and rows[-1] == "midrule":
+        rows.pop()
+    write_table(
+        os.path.join(out, "models.tex"),
+        "The fixed models, on complete cases among the consenting"
+        " students who wrote the exam.  Model A: prior experience and"
+        " approach to learning; Model B: A plus the mid-course concept"
+        " score, punctuality and first tries on labs 3 and 6; the"
+        " preparation model: practice-exam attempts and the first attempt"
+        " at practice exam 3, among those who tried it, an association"
+        " with preparation, not an effect.  Pass: odds ratio from a"
+        " logistic regression, [95\\,\\% interval]; right: coefficient"
+        " from a linear regression of questions right (0--21) with HC3"
+        " standard errors.  Continuous predictors are standardised, so"
+        " their coefficients are per standard deviation; binary ones are"
+        " for value 1 against 0.",
+        "tab:patterns-models",
+        ["Predictor", "Pass: OR [CI]", "$p$", "Right: $b$ [CI]", "$p$"],
+        rows,
+    )
+    return fits
+@
+
+\subsection{Within students}
+\label{sec:within}
+
+The between-student associations cannot separate an instrument from
+the student who did well on it: a student who does well on everything
+does well on the exam too.
+The within-student analysis asks a narrower question: does a student
+pass the objectives whose topics they knew better, compared with their
+own other objectives?
+Each student contributes one row per objective, the outcome is
+whether the objective was passed, and the student's and the
+objective's fixed effects take out the student's general level and the
+objective's general difficulty, which differs between objectives ---
+the last ones come last in a speeded exam.
+
+The mapping of \cref{tab:mapping} links instruments to objectives by
+topic.
+The exam's objectives are, by their titles: 1, programmer-friendly
+code (names, comments, language and typography); 2, control
+structures; 3, user-friendly output; 4, transferring data between file
+and program; 5, interactive programs; 6, composite data types and
+classes; 7, decomposing a program.
+The concept quizzes are named by topic, and the labs by their week's
+topic: lab~1 functions, variables and printing; lab~2 input, error
+handling and control structures; lab~3 repetitions, lists and modules;
+lab~4 classes and objects; lab~5 containers and classes; lab~6 file
+handling.
+Control structures (2) take the conditionals and repetitions quizzes
+and labs~2 and~3; files (4) the files quiz and lab~6; interactive
+programs (5) lab~2, whose input and error handling are what makes a
+program interactive; composite types and classes (6) the classes and
+dictionaries, containers and data-types quizzes and labs~4 and~5;
+decomposing a program (7) the functions-and-variables quiz and lab~1.
+Lab~1's printing would also touch objective~3, and every lab touches
+objective~1's naming and style, but in neither case is the topic the
+lab's own, so objectives~1 and~3 are left out rather than linked
+loosely.
+The concept quizzes enter as scores standardised over the students who
+took each quiz, averaged over an objective's quizzes, so that a hard
+quiz and an easy one weigh alike; the labs as the share of the
+objective's labs done by the exam.
+
+The model is a linear probability model,
+\[
+  \text{passed}_{so} = \alpha_s + \gamma_o + \beta x_{so}
+    + \varepsilon_{so},
+\]
+fitted by least squares with standard errors clustered by student.
+A linear rather than a logistic model is used because the student
+effects of a logistic model would be estimated from four or five rows
+each.
+% TO BACK: linear probability model with two-way fixed effects and
+% clustered errors; incidental-parameter problem of FE logit.
+
+<<constants>>=
+WITHIN_QUIZZES = {2: ["conditionals_after", "repetitions_after"],
+                  4: ["files_after"],
+                  6: ["classes_after", "containers_after", "types_after"],
+                  7: ["funcvars_after"]}
+WITHIN_LABS = {2: ["lab2", "lab3"], 4: ["lab6"], 5: ["lab2"],
+               6: ["lab4", "lab5"], 7: ["lab1"]}
+<<functions>>=
+def within_rows(df, suffix, kind):
+    """Return the student-by-objective rows for 'quizzes' or 'labs'."""
+    wrote = df[df[f"pass{suffix}"].notna()]
+    rows = []
+    if kind == "quizzes":
+        z = {}
+        for quizzes in WITHIN_QUIZZES.values():
+            for quiz in quizzes:
+                values = wrote[quiz].astype(float)
+                z[quiz] = (values - values.mean()) / values.std()
+        for objective, quizzes in WITHIN_QUIZZES.items():
+            x = pd.concat([z[q] for q in quizzes], axis=1).mean(
+                axis=1, skipna=False)
+            rows.append(pd.DataFrame({
+                "student": wrote["login"], "objective": objective,
+                "x": x, "y": wrote[f"lo{objective}{suffix}"]}))
+    else:
+        for objective, labs in WITHIN_LABS.items():
+            x = wrote[[f"{lab}_done" for lab in labs]].astype(float).mean(
+                axis=1)
+            rows.append(pd.DataFrame({
+                "student": wrote["login"], "objective": objective,
+                "x": x, "y": wrote[f"lo{objective}{suffix}"]}))
+    return pd.concat(rows).dropna()
+
+
+def fit_within(rows):
+    """Return (beta, low, high, p, students, rows) of the FE model."""
+    rows = rows.copy()
+    rows["y"] = rows["y"].astype(float)
+    counts = rows.groupby("student")["x"].transform("count")
+    rows = rows[counts > 1]
+    if rows.empty or rows["x"].std() == 0:
+        return (float("nan"),) * 4 + (0, 0)
+    groups = pd.factorize(rows["student"])[0]
+    fit = smf.ols("y ~ x + C(student) + C(objective)", data=rows).fit(
+        cov_type="cluster", cov_kwds={"groups": groups})
+    low, high = fit.conf_int().loc["x"]
+    return (fit.params["x"], low, high, fit.pvalues["x"],
+            rows["student"].nunique(), len(rows))
+@
+
+The fixed-effects model is checked on invented students built so that
+the within-student and the between-student associations point in
+opposite directions.
+Half the students have a low general level and pass exactly the
+objectives where their topic score is above their own average; the
+other half have a high level and pass none.
+Between students, a higher score then goes with passing less; within
+a student, with passing more.
+The slope must be positive, which it is only if the student effects
+take out the levels.
+
+<<test functions>>=
+def test_within_student_slope_ignores_level():
+  rng = np.random.default_rng(4)
+  rows = []
+  for s in range(60):
+    high_level = s % 2 == 1
+    scores = rng.normal(size=4)
+    for objective, score in zip((2, 4, 6, 7), scores):
+      passed = not high_level and score > scores.mean()
+      rows.append({"student": f"stu{s:03d}", "objective": objective,
+                   "x": (5 if high_level else 0) + score,
+                   "y": float(passed)})
+  beta, low, high, p, students, n = fit_within(pd.DataFrame(rows))
+  assert beta > 0 and low > 0 and students == 60
+@
+
+<<functions>>=
+def within_table(df, out):
+    """Write within.tex and return the fits."""
+    fits, rows = {}, []
+    for kind, label in (("quizzes", "Concept quizzes (W1)"),
+                        ("labs", "Labs done (W2)")):
+        for suffix, version in VERSIONS.items():
+            fit = fit_within(within_rows(df, suffix, kind))
+            fits[(kind, suffix)] = fit
+            beta, low, high, p, students, n = fit
+            rows.append([label, version,
+                         f"{number(beta, 3)} [{number(low, 3)},"
+                         f" {number(high, 3)}]", p_text(p),
+                         count_text(students), count_text(n)])
+    write_table(
+        os.path.join(out, "within.tex"),
+        "Within-student association of topic-specific instruments with"
+        " the exam objectives they concern (mapping in the program's"
+        " table of instruments and objectives), among the consenting"
+        " students who wrote.  One row per student and objective;"
+        " linear probability model of passing the objective with student"
+        " and objective fixed effects, standard errors clustered by"
+        " student.  $\\beta$: change in the probability of passing an"
+        " objective per standard deviation of the objective's concept"
+        " quizzes (W1, objectives 2, 4, 6, 7) or from none to all of its"
+        " labs done (W2, objectives 2, 4, 5, 6, 7).",
+        "tab:patterns-within",
+        ["Instruments", "Outcome", "$\\beta$ [95\\,\\% CI]", "$p$",
+         "Students", "Rows"],
+        rows,
+        columns="llrrrr",
+    )
+    return fits
+@
+
+\subsection{Reliability and missing data}
+
+The R-SPQ-2F scales are sums of items, so their internal consistency
+in this sample is reported as Cronbach's alpha, which the code
+computes as $\frac{k}{k-1}(1 - \sum_i \sigma^2_i / \sigma^2_X)$ for
+$k$ items with variances $\sigma^2_i$ and a sum with variance
+$\sigma^2_X$, over the consenting students who answered every item.
+% TO BACK: Cronbach's alpha, and alpha reported for R-SPQ-2F scales.
+
+<<constants>>=
+SCALE_ITEMS = {
+    "deep": (1, 2, 5, 6, 9, 10, 13, 14, 17, 18),
+    "surface": (3, 4, 7, 8, 11, 12, 15, 16, 19, 20),
+    "deep_motive": (1, 5, 9, 13, 17), "deep_strategy": (2, 6, 10, 14, 18),
+    "surface_motive": (3, 7, 11, 15, 19),
+    "surface_strategy": (4, 8, 12, 16, 20),
+}
+<<functions>>=
+def cronbach_alpha(items):
+    """Return Cronbach's alpha of a students-by-items array."""
+    items = np.asarray(items, dtype=float)
+    k = items.shape[1]
+    total = items.sum(axis=1).var(ddof=1)
+    return k / (k - 1) * (1 - items.var(axis=0, ddof=1).sum() / total)
+@
+
+Two items that are always equal give alpha one; a small example
+computed by hand gives the formula's value: items $(1,2,3)$ and
+$(1,3,2)$ have variances $1$ and $1$ and a sum $(2,5,5)$ with variance
+$3$, so alpha is $2(1 - 2/3) = 2/3$.
+
+<<test functions>>=
+def test_cronbach_alpha():
+  assert cronbach_alpha([[1, 1], [2, 2], [4, 4]]) == pytest.approx(1)
+  assert cronbach_alpha([[1, 1], [2, 3], [3, 2]]) == pytest.approx(2 / 3)
+@
+
+<<functions>>=
+def reliability_table(df, out):
+    """Write reliability.tex and return {scale: (alpha, n)}."""
+    columns = [f"rspq_item{i}" for i in range(1, 21)]
+    answered = df[columns].apply(pd.to_numeric, errors="coerce").dropna()
+    result = {}
+    for scale, items in SCALE_ITEMS.items():
+        values = answered[[f"rspq_item{i}" for i in items]]
+        result[scale] = (cronbach_alpha(values) if len(values) > 2
+                         else float("nan"), len(values))
+    write_table(
+        os.path.join(out, "reliability.tex"),
+        f"Internal consistency (Cronbach's alpha) of the R-SPQ-2F scales"
+        f" at the start of the course, among the {len(answered)}"
+        f" consenting students who answered every item.",
+        "tab:patterns-reliability",
+        ["Scale", "Items", "Alpha"],
+        [[tex_escape(s), len(SCALE_ITEMS[s]), number(a)]
+         for s, (a, n) in result.items()],
+        columns="lrr",
+    )
+    return result
+@
+
+The missing-data check compares the pass rate of the students who
+wrote and have an instrument with that of those who wrote and lack it.
+
+<<constants>>=
+MISSING_CHECKS = [("Background quiz", "programmed_before"),
+                  ("R-SPQ-2F", "deep"), ("Debugging pre-quiz", "debug_pre"),
+                  ("Terminal pre-quiz", "terminal_pre"),
+                  ("Five catch-up concept quizzes", "concept_mid")]
+<<functions>>=
+def missing_table(df, out):
+    """Write missing.tex and return the rows of numbers per instrument."""
+    result = {}
+    rows = []
+    for suffix, version in VERSIONS.items():
+        wrote = df[df[f"pass{suffix}"].notna()]
+        for label, column in MISSING_CHECKS:
+            have = wrote[column].notna().astype(int)
+            effect = (risk_difference(have, wrote[f"pass{suffix}"])
+                      if min(have.sum(), len(have) - have.sum())
+                      >= MIN_GROUP else float("nan"))
+            table = [[int(((have == a) & (wrote[f"pass{suffix}"] == b)
+                           ).sum()) for b in (1, 0)] for a in (1, 0)]
+            p = (stats.fisher_exact(table).pvalue
+                 if not math.isnan(effect) else float("nan"))
+            result[(label, suffix)] = (int(have.sum()),
+                                       int(len(have) - have.sum()),
+                                       effect, p)
+            rows.append([label, version, count_text(have.sum()),
+                         count_text(len(have) - have.sum()),
+                         number(effect), p_text(p)])
+    write_table(
+        os.path.join(out, "missing.tex"),
+        "Do the students missing an instrument pass at a different rate?"
+        "  Among the consenting students who wrote: the number with and"
+        " without the instrument, and the pass rate with minus without"
+        " (Fisher's exact test).  --- marks a group under five.",
+        "tab:patterns-missing",
+        ["Instrument", "Outcome", "With", "Without", "Difference", "$p$"],
+        rows,
+        columns="llrrrr",
+    )
+    return result
+@
+
+\subsection{The summary}
+
+The Markdown summary collects the numbers a reader of the report needs
+first: the flow, the instruments, what the lab histories support, and
+per hypothesis the effect sizes in both outcome versions.
+An association \enquote{holds in both} when its interval excludes zero
+in both versions with the same sign; for a hypothesis predictor the
+summary also says whether that sign is the expected one.
+This is the rule of \cref{sec:fixed-analysis} made mechanical, so that
+the summary cannot pick the version that looks better; intervals that
+exclude zero on opposite sides in the two versions are flagged as
+conflicting rather than counted for either.
+
+<<functions>>=
+def holds(first, second, sign=0):
+    """Return 'both', 'graded only', 'q20 only', 'neither' or a conflict.
+
+    `first` and `second` are (effect, low, high, p); an interval holds
+    when it excludes zero, and in both versions only with one sign.
+    With a nonzero `sign`, an interval of the other sign is noted.
+    """
+    def side(r):
+        if math.isnan(r[1]) or math.isnan(r[2]):
+            return 0
+        return 1 if r[1] > 0 else -1 if r[2] < 0 else 0
+    a, b = side(first), side(second)
+    if a and b and a != b:
+        return "conflicting signs"
+    if a and a == b:
+        verdict = "both"
+    elif a and not b:
+        verdict = "graded only"
+    elif b and not a:
+        verdict = "q20 only"
+    else:
+        return "neither"
+    if sign and (a or b) * sign < 0:
+        verdict += ", opposite to the hypothesis"
+    return verdict
+@
+
+<<test functions>>=
+def test_holds_needs_both_versions_with_one_sign():
+  up, flat, down = (0.3, 0.1, 0.5, 0.01), (0.1, -0.1, 0.3, 0.3), \
+    (-0.3, -0.5, -0.1, 0.01)
+  assert holds(up, up) == "both"
+  assert holds(up, flat) == "graded only"
+  assert holds(flat, up) == "q20 only"
+  assert holds(up, down) == "conflicting signs"
+  assert holds(down, down, sign=+1) == "both, opposite to the hypothesis"
+  assert holds(flat, flat) == "neither"
+@
+
+<<functions>>=
+def effect_text(r):
+    """Return 'effect [low, high]' in plain text."""
+    def plain(v):
+        return "n/a" if math.isnan(v) else f"{v:.2f}"
+    return f"{plain(r[0])} [{plain(r[1])}, {plain(r[2])}]"
+
+
+def summary(df, check, flow, instruments, labs, results, fits, within,
+            alpha, missing):
+    """Return the Markdown summary, aggregates only."""
+    lines = ["# Who passed the computer exam: results (aggregates only)",
+             "", "## Flow", "",
+             f"All students: {check['wrote']} wrote, {check['passed']}"
+             f" passed, {check['passed_q20']} with Q20 credited;"
+             f" {check.get('enrolled', '?')} enrolled in prgi26.",
+             f"Consented: {len(df)}.", ""]
+    for suffix, label in VERSIONS.items():
+        hidden, totals = suppression_mask([flow[suffix]],
+                                          column_totals=False)
+        cells = ", ".join(
+            f"{s}: {'<5' if hidden[0][j] else count_text(n, tex=False)}"
+            for j, (s, n) in enumerate(zip(STATUSES, flow[suffix])))
+        lines.append(f"- {label}: {cells}")
+    lines += ["", "## Instruments (consenting / of those, wrote)", ""]
+    lines += [f"- {label}: {count_text(n, False)} /"
+              f" {count_text(w, False)}" for label, n, w in instruments]
+    lines += ["", "## Lab histories (accepted, failed, resubmitted,"
+              " pending, not handed in)", ""]
+    for name, counts in labs.items():
+        hidden, _ = suppression_mask([counts], column_totals=False)
+        lines.append(f"- {name}: " + ", ".join(
+            "<5" if hidden[0][j] else count_text(n, False)
+            for j, n in enumerate(counts)))
+    lines += ["", "## Bivariate, by hypothesis", "",
+              "Effect [95% CI]; pass: rank-biserial or risk difference;"
+              " right: Spearman.  Holds = CI excludes 0 in both versions.",
+              ""]
+    graded, credited = results[""], results["_q20"]
+    for name in graded:
+        g, c = graded[name], credited.get(name)
+        if c is None:
+            continue
+        lines.append(
+            f"- {g['hypothesis']} {name} (n={g['n']}): pass"
+            f" {effect_text(g['pass'])} / Q20 {effect_text(c['pass'])}"
+            f" -> {holds(g['pass'], c['pass'], g['sign'])}; right"
+            f" {effect_text(g['total'])} / Q20 {effect_text(c['total'])}"
+            f" -> {holds(g['total'], c['total'], g['sign'])}")
+    lines += ["", "## Models", ""]
+    for (model, suffix), fit in fits.items():
+        terms = []
+        for name in MODELS[model]:
+            if fit["logit"] is not None and name in fit["logit"].params:
+                low, high = np.exp(fit["logit"].conf_int().loc[name])
+                terms.append(f"{name} OR {math.exp(fit['logit'].params[name]):.2f}"
+                             f" [{low:.2f}, {high:.2f}]")
+            if name in fit["ols"].params:
+                low, high = fit["ols"].conf_int().loc[name]
+                terms.append(f"{name} b {fit['ols'].params[name]:.2f}"
+                             f" [{low:.2f}, {high:.2f}]")
+        note = f" ({fit['note']})" if fit["note"] else ""
+        lines.append(f"- {model}, {VERSIONS[suffix]}: n={fit['n']},"
+                     f" passed {count_text(fit['events'], False)}{note}; "
+                     + "; ".join(terms))
+    lines += ["", "## Within students", ""]
+    for (kind, suffix), (beta, low, high, p, students, n) in within.items():
+        lines.append(f"- {kind}, {VERSIONS[suffix]}: beta"
+                     f" {effect_text((beta, low, high))}, p {p:.3g},"
+                     f" {students} students, {n} rows")
+    lines += ["", "## R-SPQ-2F reliability", ""]
+    lines += [f"- {scale}: alpha {a:.2f} (n={n})"
+              for scale, (a, n) in alpha.items()]
+    lines += ["", "## Missing data (pass rate with minus without)", ""]
+    for (label, suffix), (with_, without, effect, p) in missing.items():
+        effect = "n/a" if math.isnan(effect) else f"{effect:.2f}"
+        p = "n/a" if math.isnan(p) else f"{p:.3f}"
+        lines.append(f"- {label}, {VERSIONS[suffix]}:"
+                     f" {count_text(with_, False)} with,"
+                     f" {count_text(without, False)} without,"
+                     f" difference {effect}, p {p}")
+    return "\n".join(lines) + "\n"
+@
+
+\subsection{The analyse stage}
+
+The stage reads the table, converts every column but the identifiers
+and the statuses to numbers, and writes the tables and the summary.
+The descriptives, the bivariate tables and the models are computed for
+both outcome versions.
+
+<<functions>>=
+def load_analysis(data):
+    """Return analysis.csv as a DataFrame with numeric columns."""
+    df = pd.read_csv(os.path.join(data, "analysis.csv"), dtype=str)
+    for column in df.columns:
+        if column not in ("login", "status", "status_q20"):
+            df[column] = pd.to_numeric(df[column], errors="coerce")
+    return df
+
+
+def analyse(data):
+    """Write the aggregate tables and results.md into data/out."""
+    df = load_analysis(data)
+    out = os.path.join(data, "out")
+    with open(os.path.join(data, "raw", "exam-check.json")) as infile:
+        check = json.load(infile)
+    flow = flow_table(df, check, out)
+    instruments = instrument_table(df, out)
+    labs = lab_history_table(df, out)
+    results = {}
+    for suffix in VERSIONS:
+        descriptive_table(df, suffix, out)
+        results[suffix] = bivariate(df, suffix)
+        bivariate_table(results[suffix], df, suffix, out)
+    fits = model_table(df, out)
+    within = within_table(df, out)
+    alpha = reliability_table(df, out)
+    missing = missing_table(df, out)
+    with open(os.path.join(out, "results.md"), "w") as outfile:
+        outfile.write(summary(df, check, flow, instruments, labs, results,
+                              fits, within, alpha, missing))
+    print(f"wrote the tables and results.md to {out}")
+@
+
+The stage is run end to end on a synthetic cohort written as
+[[analysis.csv]], which checks that every table is produced from a
+table of the derived shape and that no output file holds a login.
+
+<<test functions>>=
+def test_analyse_end_to_end_without_logins(tmp_path, monkeypatch):
+  # Fewer resamples, only to keep the run short: the intervals' values
+  # are not what this test checks.
+  monkeypatch.setattr(exam_patterns, "BOOTSTRAP", 100)
+  cohort = synthetic_cohort(n=60)
+  rng = np.random.default_rng(5)
+  data = {"login": cohort["login"]}
+  data |= {name: rng.normal(size=60) for name, h, s in PREDICTORS
+           if name not in ("programmed_before", "practice_tried",
+                           "practice_passed", "failed_once", "regular")}
+  data |= {name: rng.integers(0, 2, 60) for name in
+           ("programmed_before", "practice_tried", "practice_passed",
+            "failed_once")}
+  data |= {f"rspq_item{i}": rng.integers(1, 6, 60) for i in range(1, 21)}
+  for name in FIRST_TRY_LABS + list(EXCEL_LABS):
+    data |= {f"{name}_submitted": 1, f"{name}_first_try": 1,
+             f"{name}_failed_once": 0}
+  data |= {f"{lab}_done": rng.integers(0, 2, 60) for lab in LABS}
+  for suffix in VERSIONS:
+    data[f"pass{suffix}"] = cohort[f"pass{suffix}"]
+    data[f"total_right{suffix}"] = cohort[f"total_right{suffix}"]
+    data[f"status{suffix}"] = np.where(cohort[f"pass{suffix}"] == 1,
+                                       "passed", "failed")
+    for k in range(1, 8):
+      data[f"lo{k}{suffix}"] = rng.integers(0, 2, 60)
+  frame = pd.DataFrame(data)
+  frame.to_csv(tmp_path / "analysis.csv", index=False)
+  (tmp_path / "raw").mkdir()
+  (tmp_path / "out").mkdir()
+  (tmp_path / "raw" / "exam-check.json").write_text(json.dumps(
+    {"wrote": 60, "passed": 30, "passed_q20": 35, "enrolled": 70}))
+  analyse(tmp_path)
+  outputs = sorted(p.name for p in (tmp_path / "out").iterdir())
+  assert "results.md" in outputs and "bivariate_graded.tex" in outputs
+  assert "models.tex" in outputs and "within.tex" in outputs
+  for path in (tmp_path / "out").iterdir():
+    assert "stu0" not in path.read_text()
+@
+
+\section{The command line}
+
+The command takes the stage to run, or [[all]] for the three in order,
+and the data directory.
+It sets the file-creation mask first, so that nothing it writes is
+readable by anyone but its owner.
+
+<<functions>>=
+def main():
+    """Run the stage named on the command line."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("stage",
+                        choices=["fetch", "derive", "analyse", "all"])
+    parser.add_argument("--data", help="the data directory (default:"
+                        " $EXAM_PATTERNS_DATA or ../exam-patterns-data)")
+    args = parser.parse_args()
+    os.umask(0o077)
+    data = data_directory(args.data)
+    if args.stage in ("fetch", "all"):
+        fetch(data)
+    if args.stage in ("derive", "all"):
+        derive(data)
+    if args.stage in ("analyse", "all"):
+        analyse(data)
+@
 
 \end{document}
