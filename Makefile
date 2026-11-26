@@ -89,8 +89,12 @@ ${VENV}/bin/python:
 	python3 -m venv ${VENV}
 	${VENV}/bin/pip install -q numpy scipy pandas statsmodels pytest \
 		canvaslms==6.28
-${SIBLING}:
+# Always ask the sibling's make, which re-tangles a file whose .nw has
+# changed; a plain rule here would never look again once the file exists.
+${SIBLING}: FORCE
 	${MAKE} -C ${VT_DEBUG} $(notdir $@)
+.PHONY: FORCE
+FORCE:
 exam_patterns.py: exam-patterns.nw
 	${NOTANGLE.py}
 test_exam_patterns.py: exam-patterns.nw
