@@ -1,0 +1,290 @@
+\documentclass[a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[english]{babel}
+\usepackage{csquotes}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage[hidelinks]{hyperref}
+\usepackage[capitalise]{cleveref}
+\usepackage{noweb}
+\noweboptions{longchunks,smallcode}
+
+\title{Who passed the computer exam?\\
+  An exploratory analysis of the DD1317 Datorprov of 26 November 2026}
+\author{Literate program}
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+\section{The question and what is fixed in advance}
+\label{sec:preregistration}
+
+On 26 November 2026, 132 students wrote the computer exam
+(\enquote{Datorprov}) of DD1317, autumn 2026, and 55 passed it.
+This program asks what goes with passing, among the students who
+consented to research: their approach to learning, their lab work,
+their use of the practice exams, their prior experience, and, without
+a hypothesis, everything else the course's Canvas room records about
+them.
+The answer goes into the report on the exam as a new section, in
+aggregates only.
+
+The study is observational and exploratory.
+Its aim is to find associations worth testing in a later cohort, not to
+estimate effects; nothing below is phrased as a cause, and every
+association is read as one among several overlapping signs of how a
+student went about the course.
+Because the data are many and the cohort is small, the choices of what
+to compute are written down here, before any predictor is joined with
+any exam outcome.
+This section is committed on its own for that reason: the commit dates
+the choices, and the later sections implement them.
+Anything that the later sections compute and this section does not
+name is exploratory and is labelled so in the output.
+
+\subsection{Hypotheses}
+
+Four hypotheses are stated in advance.
+Each names a direction; each is tested on the two outcome versions
+of \cref{sec:outcomes}, and only a conclusion that holds in both is
+stated as a result.
+
+\begin{description}
+\item[H1, approach to learning] Students who report a deeper approach
+  to studying at the start of the course (the deep-approach score of
+  the R-SPQ-2F questionnaire) pass more often and answer more questions
+  right; students who report a more surface approach (the
+  surface-approach score) pass less often and answer fewer right.
+\item[H2, lab work] Students who did more of the labs by the exam,
+  who handed them in on time, and whose labs were accepted at the first
+  submission rather than after fixes, pass more often and answer more
+  questions right.
+  The same contrast between getting it right at the first try and
+  getting there through fixes is drawn for the other instruments where
+  the data allow it: the practice exams (first attempt against later
+  attempts) and the Excel labs.
+\item[H3, practice exams] Students who used the practice exams, who
+  used them more, and who did better on their first attempt at the
+  third practice exam pass more often and answer more questions right.
+\item[H4, prior experience] Students who had programmed before the
+  course, and who were more confident about it, pass more often and
+  answer more questions right.
+\end{description}
+
+\subsection{Outcomes}
+\label{sec:outcomes}
+
+The exam has 21 questions, each scored all or nothing, three per
+learning objective: positions 1--3 test objective~1, positions 4--6
+objective~2, and so on to positions 19--21 for objective~7.
+A student passes an objective with at least two of its three questions
+right, and passes the exam by passing all seven objectives.
+The outcomes are
+\begin{description}
+\item[[[pass]] ] whether the student passed the exam (0/1);
+\item[[[objectives_passed]] ] how many objectives the student passed
+  (0--7);
+\item[[[total_right]] ] how many questions the student answered right
+  (0--21);
+\item[[[lo1]]\ldots[[lo7]] ] whether the student passed each objective
+  (0/1), used by the within-student analysis;
+\item[[[status]] ] not registered for the exam, registered but did not
+  write, wrote and failed, wrote and passed.
+\end{description}
+Question~20 is under review: whether it is credited to every student is
+not decided when this is written.
+Every outcome is therefore computed twice, as graded on the day and
+with question~20 credited to all (the [[_q20]] versions), and the
+whole analysis runs on both.
+The analysis is to be rerun when the final grades are set.
+The time a student spent on the exam is kept only as whether they used
+the full hour ([[used_hour]], at least 59.5 minutes), since the minutes
+themselves would reveal who had extra time; it is described, never
+used as a predictor.
+
+\subsection{Predictors}
+\label{sec:predictors}
+
+Each predictor is defined once here; the sections that compute them
+refer back.
+Unless stated otherwise, a measure is taken before the exam started
+(26 November 2026, 13:00).
+
+\begin{description}
+\item[Prior experience (H4)] From the course's background quiz:
+  [[programmed_before]] (0/1; 0 if the student answered that they had
+  not programmed before the course) and [[confidence]] (1--5, from
+  \enquote{not at all} to \enquote{very} confident).
+  The free-text answers about previous programming were to be coded by
+  hand; that coding has not been done, so no coded experience variable
+  exists and none is invented.
+\item[Approach to learning (H1)] [[deep]] and [[surface]], the deep-
+  and surface-approach scores (10--50 each) of the R-SPQ-2F
+  questionnaire answered at the start of the course, scored as the
+  sibling study scores them (its function [[rspq_scores]]); also the
+  four subscale scores, for description.
+  The questionnaire's end-of-course administration has no answers and
+  is not used.
+\item[Pre-tests] [[debug_pre]] and [[terminal_pre]], the share of the
+  points on the debugging and terminal quizzes taken at the start.
+\item[Concept diagnostics] [[concept_mid]], the share of the points on
+  the five catch-up concept quizzes (functions and variables,
+  conditionals, data types, repetitions, reading programs), defined for
+  students who took all five; the before- and after-scores of classes
+  and dictionaries and of files, and the gain [[classes_gain]] (after
+  minus before); the containers after-score.
+  The end-of-course concept quiz doubles as revision for the exam and
+  is described only.
+  Each concept quiz allows a single attempt, so these instruments have
+  no first-try-against-fixes view.
+\item[Lab work (H2)] For the seven Python labs (0--6) and the four
+  Excel labs, selected by their Canvas ids:
+  [[labs_done]] (0--7) and [[excel_done]] (0--4), the number passed
+  before the exam; [[labs_on_time]], the share of labs~1--6 that the
+  student handed in whose first submission came by the published
+  deadline (the assignment's due date, not a personal one).
+  The first-try measure depends on what Canvas keeps of a lab's
+  history, which differs between lab kinds.
+  A probe of the submission histories, run before this was written and
+  without any exam data (\cref{sec:labs} repeats it as counts), found
+  resubmissions with the grade of each version only for the labs that
+  are handed in and graded pass/fail in Canvas: Python labs~3 and~6 and
+  the four Excel labs.
+  For the FeedbackFruits labs (0, 1, 2, 4, 5) the history holds one
+  version per student, or repeated versions with the same full score,
+  so they support no first-try measure, and none is made for them.
+  A lab is accepted at the first try when the student submitted it once
+  and that submission passed.
+  [[first_try_labs]] is the share of labs~3 and~6 that the student
+  handed in that were accepted at the first try, and
+  [[lab_resubmissions]] the number of submissions of labs~3 and~6
+  beyond the first of each; [[excel_first_try]] is the same share for
+  the Excel labs.
+  A resubmission is not always a fix demanded by a grader: most
+  resubmissions in the histories came before any version was graded,
+  and Canvas does not say whether they followed oral feedback at the
+  lab presentation or the student's own second thoughts.
+  So [[failed_once]] (0/1, some version of lab~3 or~6 was graded
+  fail) is kept as the narrower, unambiguous measure.
+\item[Practice exams (H3)] The three practice exams, all attempts
+  submitted before the exam: [[practice_tried]] (0/1, at least one
+  answered attempt), [[practice_attempts]] (the number of answered
+  attempts, 0 for none), [[ep3_first_right]] (questions right, of 21,
+  on the first attempt at the third practice exam; Canvas's attempt
+  number~1), [[practice_passed]] (0/1, some attempt met the exam's
+  pass rule), and [[days_first_practice]] (days between the first
+  practice attempt and the exam).
+  For the first-try view, [[practice_first_right]] (the mean over the
+  practice exams tried of the first attempt's questions right) and
+  [[practice_gain]] (the best attempt's questions right minus the
+  first's, averaged over the practice exams tried more than once).
+  Each attempt is judged by the questions it had: the first practice
+  exam had question~19 replaced on 23 November, and an attempt from
+  before the change is scored on the old question.
+\item[Engagement, exploratory] [[notes_opened]] and [[videos_opened]],
+  the number of lecture-note documents and video lectures in
+  FeedbackFruits that the student made any progress in, and Canvas's
+  [[page_views]] and [[participations]] for the course; kept only if
+  the probes return per-student data.
+\item[Attendance, exploratory] [[regular]] (0/1), if the course's
+  teacher supplies a list of regular attenders; otherwise absent.
+\end{description}
+
+\subsection{The fixed analysis}
+\label{sec:fixed-analysis}
+
+\begin{enumerate}
+\item \emph{Flow.} Enrolled, consented, registered, wrote, passed;
+  the consenters' pass rate set against the whole cohort's, computed
+  from the exam totals of all students in memory, of which only the
+  counts are kept.
+\item \emph{Descriptives} of every predictor by outcome group (failed,
+  passed), with no group statistic for a group under five.
+\item \emph{Bivariate associations,} one table per outcome version,
+  one row per predictor: the number of students, and
+  \begin{itemize}
+  \item against [[pass]]: the rank-biserial correlation for an ordinal
+    or continuous predictor, the risk difference (pass rate with minus
+    without) for a binary one;
+  \item against [[total_right]]: Spearman's rank correlation;
+  \end{itemize}
+  each with a 95\,\% percentile bootstrap confidence interval (2000
+  resamples of students, fixed seed), a $p$-value (Mann--Whitney,
+  Fisher's exact test, Spearman), and a Benjamini--Hochberg $q$-value
+  over the rows of the table, used as a screening flag only.
+  % TO BACK: rank-biserial, risk difference, percentile bootstrap,
+  % Benjamini--Hochberg; the report cites the methods.
+\item \emph{Two fixed models,} no variable selection, complete cases:
+  \begin{description}
+  \item[Model A] [[programmed_before]], [[deep]], [[surface]];
+  \item[Model B] Model A plus [[concept_mid]], [[labs_on_time]] and
+    [[first_try_labs]];
+  \end{description}
+  each as a logistic regression for [[pass]] and an ordinary
+  least-squares regression with heteroscedasticity-robust standard
+  errors for [[total_right]].
+  Continuous predictors enter standardised, so their coefficients are
+  per standard deviation.
+  A logistic model is checked for separation and convergence; one that
+  fails is reported as failed, not forced.
+\item \emph{A preparation model,} separate and labelled as an
+  association with preparation: [[practice_attempts]] and
+  [[ep3_first_right]], among the students who tried the third practice
+  exam, with the same two regressions.
+\item \emph{A within-student analysis,} one row per student and
+  objective, linking each topic-specific measure to the objective it
+  concerns, with student and objective fixed effects, so that stable
+  differences between students and between objectives drop out; a
+  linear probability model for the objective passed, with standard
+  errors clustered by student.
+  The mapping, argued in \cref{sec:within} from the objectives' and the
+  instruments' titles, is fixed in \cref{tab:mapping}.
+  \begin{table}
+    \caption{The topic-specific instruments linked to each exam
+      objective in the within-student analysis.
+      The concept quizzes are the after-quizzes of the named topics;
+      the labs are the Python labs by number.}
+    \label{tab:mapping}
+    \centering
+    \begin{tabular}{lll}
+      \toprule
+      Objective & Concept quizzes (after) & Labs \\
+      \midrule
+      2 control structures & conditionals, repetitions & 2, 3 \\
+      4 files & files & 6 \\
+      5 interactive programs & --- & 2 \\
+      6 composite types and classes
+        & classes and dictionaries, containers, data types & 4, 5 \\
+      7 decomposing a program & functions and variables & 1 \\
+      \bottomrule
+    \end{tabular}
+  \end{table}
+  Objectives 1 (programmer-friendly code) and 3 (user-friendly output)
+  have no topic-specific instrument and are left out.
+  The diagnostic model (W1) uses the mean of the standardised scores of
+  an objective's concept quizzes, on objectives 2, 4, 6 and 7; the lab
+  model (W2) uses the share of an objective's labs done by the exam, on
+  objectives 2, 4, 5, 6 and 7.
+\item \emph{Reliability} of the R-SPQ-2F scales in this sample
+  (Cronbach's alpha).
+\item \emph{Missing data.} A lab not done counts as not done and a
+  practice exam not tried as zero attempts; a questionnaire or quiz not
+  answered is missing.
+  Results are on complete cases, together with a check of whether the
+  students missing an instrument pass at a different rate.
+\item \emph{Both outcome versions,} graded and with question~20
+  credited; only conclusions that hold in both are stated.
+\end{enumerate}
+
+\subsection{What is not done}
+
+No stepwise or other data-driven selection of predictors; no
+dichotomising of a score at its median or any other data-chosen cut;
+no use of the exam time as a predictor; no causal wording.
+No student's name, login or other identifier leaves the data
+directory outside the repository; the output is aggregate tables in
+which a count of one to four is printed as \enquote{$<5$}.
+
+\end{document}
