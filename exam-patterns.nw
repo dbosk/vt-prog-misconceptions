@@ -287,6 +287,94 @@ No student's name, login or other identifier leaves the data
 directory outside the repository; the output is aggregate tables in
 which a count of one to four is printed as \enquote{$<5$}.
 
+\subsection{What was looked at before this section was committed}
+\label{sec:before-commit}
+
+This subsection was added after the commit that dates the section, to
+make the record complete.
+Before that commit, the following were read from Canvas, for all
+students, consenting or not, and inspected as aggregates only; no
+predictor was joined with any exam outcome.
+\begin{itemize}
+\item The submission histories of the labs: per lab, the number of
+  versions per student, the final grades, the sequences of grades over
+  the versions, and whether a grader's comment fell between two
+  versions.
+  This is the probe behind the lab definitions in
+  \cref{sec:predictors}.
+\item The exam's answer table, saved for a few minutes to the data
+  directory with the students' names in it, and deleted: the number
+  who wrote, the attempt numbers, the number of answers per student,
+  the counts of passed as graded and with question~20 credited (the
+  already known 132, 55 and 68), the distribution of the right-or-wrong
+  and the points columns, and the first and last submission times.
+\item The three practice exams' answer tables, saved and deleted the
+  same way: students and attempts per exam, the positions present, the
+  rows of the replaced question~19 and their points, and an attempt
+  number that occurs twice for one student.
+\item The answer tables of the debugging pre-quiz, a catch-up concept
+  quiz, the classes before-quiz and the end-of-course quiz (students,
+  attempts, right counts), and the failure of the table command on the
+  terminal quiz.
+\item The FeedbackFruits progress of one lecture-notes item (the
+  distribution of the progress percentages), the field names of
+  Canvas's per-student analytics and how many students have them, the
+  item structure of the background and R-SPQ-2F quizzes, and how many
+  cells of the sibling's coding sheet are filled in.
+\end{itemize}
+After the commit and before the analysis code existed, the lab
+timestamps of the FeedbackFruits labs were compared with the
+deadlines, again as counts only (\cref{sec:labs}).
+
+\subsection{Deviations from the fixed analysis}
+\label{sec:deviations}
+
+The analysis as run departs from the section above in the following
+ways, each found in the data's shape and decided before the
+association it concerns was computed, except where stated.
+\begin{description}
+\item[Punctuality over labs 3 and 6, against the nominal due date]
+  The FeedbackFruits labs' times are when FeedbackFruits sent the
+  grade, not hand-in times (\cref{sec:labs}), so punctuality is
+  computed over labs~3 and~6 only.
+  Even there, the published due date was not the deadline that
+  mattered: the labs were presented to an assistant some days later,
+  and most first submissions came after the due date.
+  The variable is therefore renamed from [[labs_on_time]] to
+  [[labs_before_due]] and read as
+  \enquote{handed in before the nominal due date}; no other deadline
+  is substituted, since none is recorded per student.
+  It stays in Model B as fixed, but it does not measure punctuality in
+  the sense of H2, and no headline rests on it.
+\item[First try when a passed lab was resubmitted] The section above
+  defines a lab as accepted at the first try when the student
+  submitted it once and that submission passed.
+  The code counts a lab as accepted at the first try when its first
+  version was graded pass, even if the student then handed in another
+  version: a later version cannot undo an acceptance, and counting it
+  as a fix would call a lab that needed nothing a lab that needed
+  fixes.
+  The data hold a handful of such labs among the consenting students.
+\item[An unanswered first attempt] The first attempt at a practice
+  exam is Canvas's attempt number~1; when that attempt answered no
+  question, its score is set to missing rather than to zero, since the
+  student opened the exam and let the time run out.
+  This was decided after the analysis had first run.
+  As a sensitivity check, [[ep3_first_answered_right]] takes the first
+  attempt that answered something instead; the summary reports both.
+\item[Consent without a login] Consenting students whom the course's
+  roster no longer lists have no login ID to join on and are left out
+  (\cref{sec:fetch}); only their number, as \enquote{$<5$} if small,
+  is kept.
+\item[What counts as holding] The section above states only
+  conclusions that hold in both outcome versions.
+  The summary makes that rule mechanical: an association holds when
+  its interval excludes zero in both versions with the same sign, and
+  its Benjamini--Hochberg $q$-values are reported beside it; an
+  association that holds but has $q \geq 0.05$ in either version is
+  labelled exploratory, not robust to multiplicity.
+\end{description}
+
 \section{The program as a whole}
 \label{sec:overview}
 
@@ -362,6 +450,7 @@ import re
 import shutil
 import subprocess
 import sys
+import zlib
 <<constants>>=
 REPOSITORY = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_DATA = os.path.join(REPOSITORY, "..", "exam-patterns-data")
@@ -540,11 +629,12 @@ are left out of the consent set, and only their number is kept.
 BACKGROUND_ITEMS = {"how_learned": "How you learned",
                     "confidence": "Confidence"}
 <<functions>>=
-def fetch_consent_and_background(log):
-    """Return (consent set, background rows, consenters without login).
+def fetch_consent_and_background(log, enrolled):
+    """Return (consent set, background rows, unmatched, answer counts).
 
     The consent set holds login IDs only; consenting rows the roster
-    could not match are counted, not kept.
+    could not match are counted (`unmatched`), not kept.  The answer
+    counts are those of `consent_answers` over the `enrolled` logins.
     """
     analyze_quiz = sibling("analyze_quiz")
     with contextlib.redirect_stdout(log):
@@ -552,6 +642,7 @@ def fetch_consent_and_background(log):
             analyze_quiz.QUIZ_TITLES["background"],
             analyze_quiz.titles_of("background"),
         )
+    rows = latest_rows(rows)
     consent = analyze_quiz.consenting(rows)
     if consent is None:
         sys.exit("the background report has no consent column")
@@ -569,9 +660,132 @@ def fetch_consent_and_background(log):
             column = analyze_quiz.column_for(title, row.keys())
             record[key] = row.get(column, "") if column else ""
         background.append(record)
-    return consent, background, unmatched
+    return consent, background, unmatched, consent_answers(rows, enrolled)
 @
 
+The consent set rests on reading the consent item right, and the
+report's format decides whether that is possible: in the JSON format
+of the student-analysis report a false answer comes out empty, like a
+blank one, and only the CSV format keeps them apart.
+The sibling's [[fetch_report]] asks for the CSV format by name and
+refuses anything else, and its [[consenting]] counts only a true
+answer as consent; the tests below check both cases of
+\enquote{not consent} through that same code.
+The flow reports the answers among the enrolled students separately
+--- yes, no, no answer, and did not take the quiz --- since a student
+who declined and one who never answered are different facts about the
+cohort, though both are left out alike.
+
+A student could in principle have more than one row in the report,
+one per attempt; in the first run every student has exactly one.
+Should there be several, the latest attempt is the student's answer,
+since a student who changes their mind on a retake has withdrawn or
+given consent by doing so.
+Both the consent set and the counts read that one row, so they cannot
+disagree about a student.
+
+<<functions>>=
+def latest_rows(rows):
+    """Return one report row per student: the latest attempt's.
+
+    The latest is the highest `Attempt`, then the latest `Submitted`.
+    """
+    analyze_quiz = sibling("analyze_quiz")
+    latest = {}
+    for row in rows:
+        key = analyze_quiz.student_of(row)
+        order = (int(row.get("Attempt") or 0), row.get("Submitted") or "")
+        if key not in latest or order > latest[key][0]:
+            latest[key] = (order, row)
+    return [row for _, row in latest.values()]
+@
+
+<<test functions>>=
+def test_the_latest_attempt_decides_consent():
+  analyze_quiz = sibling("analyze_quiz")
+  rows = [{"Name": "One", "login": "stu001", "Attempt": "1",
+           "Consent": "true"},
+          {"Name": "One", "login": "stu001", "Attempt": "2",
+           "Consent": "false"},
+          {"Name": "Two", "login": "stu002", "Attempt": "1",
+           "Consent": "true"}]
+  latest = latest_rows(rows)
+  assert analyze_quiz.consenting(latest) == {"stu002"}
+  assert consent_answers(rows, {"stu001", "stu002"}) == {
+    "yes": 1, "no": 1, "no answer": 0, "did not take the quiz": 0}
+@
+
+<<constants>>=
+CONSENT_ANSWERS = ["yes", "no", "no answer", "did not take the quiz"]
+<<functions>>=
+def consent_answers(rows, enrolled):
+    """Return {answer: number of enrolled students} for the consent item.
+
+    `rows` are the background report's rows as the sibling reads them;
+    `enrolled` is the set of the course's students' logins.
+    """
+    analyze_quiz = sibling("analyze_quiz")
+    rows = latest_rows(rows)
+    column = (analyze_quiz.column_for(analyze_quiz.CONSENT, rows[0].keys())
+              if rows else None)
+    counts = dict.fromkeys(CONSENT_ANSWERS, 0)
+    seen = set()
+    for row in rows:
+        login = row.get(analyze_quiz.LOGIN_COLUMN)
+        if login not in enrolled or login in seen:
+            continue
+        seen.add(login)
+        answer = (row.get(column) or "").strip().lower() if column else ""
+        counts["yes" if answer in ("yes", "true")
+               else "no" if answer in ("no", "false")
+               else "no answer"] += 1
+    counts["did not take the quiz"] = len(enrolled - seen)
+    return counts
+@
+
+The three answers are checked through the sibling's own reader and
+filter: a report in the CSV format with an invented student who
+answered true, one who answered false and one who left the item
+blank.
+Only the first may be in the consent set, and the counts must keep
+the other two apart.
+
+<<test helpers>>=
+def background_report(answers):
+  """Return a CSV background report: one consent block per student."""
+  header = "Name,ID,Submitted,ItemID,ItemType,Consent?,EarnedPoints,Status"
+  lines = [header] + [
+    f"Student {i},{i},2026-09-01,i1,true-false,{answer},0,"
+    f"{'Graded' if answer else 'No Answer'}"
+    for i, answer in enumerate(answers, 1)]
+  return "\n".join(lines) + "\n"
+
+
+def read_background(text, logins):
+  """Read a background report with the sibling and attach `logins`."""
+  analyze_quiz = sibling("analyze_quiz")
+  keys = {analyze_quiz.item_key("true-false", "Consent?"): "Consent"}
+  rows = analyze_quiz.read_report(text, (keys, ["Consent"]))
+  for row, login in zip(rows, logins):
+    row[analyze_quiz.LOGIN_COLUMN] = login
+  return rows
+@
+
+<<test functions>>=
+def test_only_a_true_answer_is_consent():
+  analyze_quiz = sibling("analyze_quiz")
+  rows = read_background(background_report(["true", "false", ""]),
+                         ["stu001", "stu002", "stu003"])
+  assert analyze_quiz.consenting(rows) == {"stu001"}
+
+
+def test_consent_answers_keep_no_and_no_answer_apart():
+  rows = read_background(background_report(["true", "false", ""]),
+                         ["stu001", "stu002", "stu003"])
+  enrolled = {"stu001", "stu002", "stu003", "stu004"}
+  assert consent_answers(rows, enrolled) == {
+    "yes": 1, "no": 1, "no answer": 1, "did not take the quiz": 1}
+@
 \subsection{The approach-to-learning questionnaire}
 
 The R-SPQ-2F answers come through the same report fetcher, keyed by
@@ -720,7 +934,18 @@ def exam_answers(table):
 
 def fetch_exam(exam_roster, consent):
     """Return (exam rows of consenting students, all-student counts)."""
-    students = exam_answers(answer_table(EXAM_COURSE_REGEX, EXAM_REGEX))
+    return exam_rows(
+        exam_answers(answer_table(EXAM_COURSE_REGEX, EXAM_REGEX)),
+        exam_roster, consent,
+    )
+
+
+def exam_rows(students, exam_roster, consent):
+    """Return (rows of consenting students, counts over all students).
+
+    `students` is the output of `exam_answers`; `exam_roster` maps a
+    Canvas user id to a login.
+    """
     counts = {"wrote": len(students), "passed": 0, "passed_q20": 0}
     rows = []
     for user_id, (rights, used_hour) in students.items():
@@ -733,6 +958,36 @@ def fetch_exam(exam_roster, consent):
                         | {f"q{p}": rights.get(p, 0)
                            for p in range(1, QUESTIONS + 1)})
     return rows, counts
+@
+
+The mapping is checked on an invented table: the answers of one
+student under the full hour and one over it, a third student whom the
+roster does not know, and a fourth who has not consented.
+The counts must cover all four, the rows only the consenting student
+on the roster, and the time must come out only as the flag.
+
+<<test helpers>>=
+def exam_table(student_id, rights, elapsed):
+  """Return the --table rows of one student's exam attempt."""
+  return [{"student_id": student_id, "position": str(p),
+           "right": str(r), "elapsed": str(elapsed)}
+          for p, r in rights.items()]
+@
+
+<<test functions>>=
+def test_exam_rows_keep_consenters_and_count_everybody():
+  table = (exam_table("1", sheet(), 3000)
+           + exam_table("2", sheet(wrong=(1, 2, 3)), 3700)
+           + exam_table("3", sheet(), 3000)
+           + exam_table("4", sheet(), 3000))
+  students = exam_answers(table)
+  assert students["1"][1] is False and students["2"][1] is True
+  roster = {"1": "stu001", "2": "stu002", "4": "stu004"}
+  rows, counts = exam_rows(students, roster, {"stu001", "stu002"})
+  assert counts == {"wrote": 4, "passed": 3, "passed_q20": 3}
+  assert [r["login"] for r in rows] == ["stu001", "stu002"]
+  assert rows[1]["used_hour"] == 1 and rows[1]["q1"] == 0
+  assert "elapsed" not in rows[0]
 @
 
 The practice exams keep every answer row of the consenting students,
@@ -873,10 +1128,11 @@ def raw_path(data, name):
 def fetch(data):
     """Fetch every instrument into the raw files of `data`."""
     canvas, host, token = connect()
-    with open(os.path.join(data, "fetch.log"), "w") as log:
-        consent, background, unmatched = fetch_consent_and_background(log)
-        rspq = fetch_rspq(consent, log)
     roster = fetch_roster(canvas, COURSE_ID)
+    with open(os.path.join(data, "fetch.log"), "w") as log:
+        consent, background, unmatched, answers = \
+            fetch_consent_and_background(log, set(roster.values()))
+        rspq = fetch_rspq(consent, log)
     exam_roster = fetch_roster(canvas, EXAM_COURSE_ID)
     versions, assignments = fetch_submissions(canvas, roster, consent)
     exam, counts = fetch_exam(exam_roster, consent)
@@ -899,6 +1155,7 @@ def fetch(data):
         print(f"{name}: {len(rows[name])} rows")
     counts["enrolled"] = len(roster)
     counts["consented_not_enrolled"] = unmatched
+    counts["consent"] = answers
     with open(os.path.join(data, "raw", "exam-check.json"), "w") as out:
         json.dump(counts, out)
     print(f"exam, all students: {counts}")
@@ -1209,7 +1466,7 @@ def test_a_quiz_taken_after_the_exam_does_not_count():
 
 What a lab's history says depends on how the lab is graded.
 The probe that settled the first-try measure
-(\cref{sec:predictors}) found three kinds:
+(\cref{sec:predictors}) found two kinds:
 \begin{description}
 \item[Canvas-graded labs] Labs 3 and 6 and the four Excel labs are
   handed in as files and graded pass or fail in Canvas.
@@ -1227,10 +1484,10 @@ The probe that settled the first-try measure
   They show whether a lab was done, nothing about first tries, and
   nothing about punctuality.
 \end{description}
-The last point is a departure from \cref{sec:predictors}, which
-defined [[labs_on_time]] over labs~1--6 before the timestamps had been
-looked at: [[labs_on_time]] is computed over labs~3 and~6 only,
-where the time is the student's.
+The last point is a departure from \cref{sec:predictors}, listed
+with the others in \cref{sec:deviations}: the punctuality measure is
+computed over labs~3 and~6 only, where the time is the student's, and
+under the name [[labs_before_due]].
 
 One function classifies one student's versions of one lab.
 A lab is done if some version submitted before the exam was eventually
@@ -1261,7 +1518,7 @@ def classify_lab(versions, due_at=None):
     """Return what one student's versions of one lab show.
 
     The keys are `submitted`, `submissions` (versions before the exam),
-    `done`, `first_try` (1, 0 or None), `failed_once` and `on_time`
+    `done`, `first_try` (1, 0 or None), `failed_once` and `before_due`
     (None without a due date or a submission).
     """
     versions = sorted(
@@ -1270,7 +1527,7 @@ def classify_lab(versions, due_at=None):
     )
     result = {"submitted": int(bool(versions)),
               "submissions": len(versions), "done": 0,
-              "first_try": None, "failed_once": 0, "on_time": None}
+              "first_try": None, "failed_once": 0, "before_due": None}
     if not versions:
         return result
     grades = [v["grade"] for v in versions]
@@ -1281,7 +1538,7 @@ def classify_lab(versions, due_at=None):
     elif any(grades[1:]):
         result["first_try"] = 0
     if due_at:
-        result["on_time"] = int(
+        result["before_due"] = int(
             parse_time(versions[0]["submitted_at"]) <= parse_time(due_at)
         )
     return result
@@ -1306,7 +1563,7 @@ DUE = "2026-10-03T17:00:00Z"
 def test_first_version_passed_is_first_try():
   result = classify_lab(lab_versions("P"), DUE)
   assert result == {"submitted": 1, "submissions": 1, "done": 1,
-                    "first_try": 1, "failed_once": 0, "on_time": 1}
+                    "first_try": 1, "failed_once": 0, "before_due": 1}
   assert classify_lab(lab_versions("P", "P"), DUE)["first_try"] == 1
 
 
@@ -1318,13 +1575,14 @@ def test_failed_then_passed_needed_fixes():
 
 def test_resubmitted_before_grading_is_not_first_try():
   result = classify_lab(lab_versions("", "", "P"), DUE)
-  assert (result["first_try"], result["submissions"], result["on_time"]) \
+  assert (result["first_try"], result["submissions"],
+          result["before_due"]) \
     == (0, 3, 1)
 
 
 def test_pending_lab_has_unknown_first_try():
   result = classify_lab(lab_versions("", start=5), DUE)
-  assert result["first_try"] is None and result["on_time"] == 0
+  assert result["first_try"] is None and result["before_due"] == 0
   assert result["done"] == 0
 
 
@@ -1366,7 +1624,7 @@ def lab_variables(versions, due):
     return {
         "labs_done": sum(labs[name]["done"] for name in LABS),
         "excel_done": sum(lab["done"] for lab in excel),
-        "labs_on_time": share(lab["on_time"] for lab in first
+        "labs_before_due": share(lab["before_due"] for lab in first
                               if lab["submitted"]),
         "first_try_labs": share(lab["first_try"] for lab in first),
         "lab_resubmissions": sum(max(lab["submissions"] - 1, 0)
@@ -1399,8 +1657,8 @@ def test_lab_variables_count_and_share():
 \label{sec:practice}
 
 An attempt is identified by the practice exam, Canvas's attempt
-number and the submission time together, because one student's table
-holds two different submissions under the same attempt number.
+number and the submission time together, because a student's table
+can hold two different submissions under the same attempt number.
 An attempt counts as used if at least one question was answered, and
 only attempts submitted before the exam count.
 
@@ -1505,6 +1763,9 @@ student opened the exam and let the time run out --- its score says
 nothing about what they knew, and the first-attempt score is missing.
 The gain compares the best and the first attempt among the used
 attempts of a practice exam tried more than once.
+For the sensitivity check of \cref{sec:deviations},
+[[ep3_first_answered_right]] is the score of the earliest attempt at
+the third practice exam that answered something, whatever its number.
 
 <<constants>>=
 DAY_SECONDS = 24 * 3600
@@ -1515,9 +1776,10 @@ def practice_variables(attempts):
     by_exam = {}
     for attempt in sorted(used, key=lambda a: a["submitted"]):
         by_exam.setdefault(attempt["exam"], []).append(attempt)
-    first, gains = {}, []
+    first, first_answered, gains = {}, {}, []
     for exam, tries in by_exam.items():
         rights = [sum(a["rights"].values()) for a in tries]
+        first_answered[exam] = rights[0]
         numbered = [a for a in tries if a["attempt"] == "1"]
         if numbered:
             first[exam] = sum(numbered[0]["rights"].values())
@@ -1529,6 +1791,7 @@ def practice_variables(attempts):
         "practice_tried": int(bool(used)),
         "practice_attempts": len(used),
         "ep3_first_right": first.get(3),
+        "ep3_first_answered_right": first_answered.get(3),
         "practice_passed": int(any(
             all(objective_results(a["rights"])) for a in used)),
         "days_first_practice": (
@@ -1556,6 +1819,35 @@ def test_practice_variables():
   assert result["practice_passed"] == 1
   assert result["days_first_practice"] == pytest.approx(2.0)
   assert practice_variables({})["practice_tried"] == 0
+@
+
+Attempt number~1 is taken as the first attempt even when Canvas
+lists another attempt as submitted earlier, and an unanswered attempt
+number~1 leaves the first-attempt score missing while the sensitivity
+variable takes the first answered attempt.
+
+<<test functions>>=
+def test_attempt_number_one_is_the_first_attempt():
+  seven = {p: int(p <= 7) for p in range(1, 22)}
+  fifteen = {p: int(p <= 15) for p in range(1, 22)}
+  rows = (practice_rows("stu001", 3, "2", "2026-11-20T10:00:00Z", seven)
+          + practice_rows("stu001", 3, "1", "2026-11-21T10:00:00Z",
+                          fifteen))
+  result = practice_variables(practice_attempts(rows, {}))
+  assert result["ep3_first_right"] == 15
+  assert result["ep3_first_answered_right"] == 7
+
+
+def test_an_unanswered_attempt_one_leaves_the_score_missing():
+  blank = {p: 0 for p in range(1, 22)}
+  nine = {p: int(p <= 9) for p in range(1, 22)}
+  rows = (practice_rows("stu001", 3, "1", "2026-11-20T10:00:00Z", blank,
+                        answered=0)
+          + practice_rows("stu001", 3, "2", "2026-11-21T10:00:00Z", nine))
+  result = practice_variables(practice_attempts(rows, {}))
+  assert result["ep3_first_right"] is None
+  assert result["ep3_first_answered_right"] == 9
+  assert result["practice_attempts"] == 1
 @
 
 \subsection{Engagement and attendance}
@@ -1749,10 +2041,17 @@ A suppressed cell is not hidden yet if its row or column total is
 printed and every other cell of that row or column is visible: the
 total minus the others gives it back.
 So a table of counts also passes through [[suppression_mask]], which
-hides a second cell --- the smallest non-zero visible one --- in every
-row or column that has exactly one hidden cell, and repeats until no
-such row or column remains, since each new hidden cell can leave
-another line with one.
+hides another cell --- the smallest non-zero visible one --- in every
+row or column whose printed total still gives a small hidden cell
+away, and repeats until no such row or column remains, since each new
+hidden cell can change another line.
+A line with one hidden cell gives it away; so does a line with a
+\enquote{$<5$} and a \enquote{---} whose sum is six, since the reader
+knows that the one is 1--4 and the other at least five, and only
+$1+5$ fits.
+[[determined]] works out, from what the printed table tells a reader,
+the range each small hidden cell can have, and the mask keeps hiding
+until every such range holds at least two values.
 If a line has no other cell to hide, its total must go, and the mask
 says so.
 A hidden cell prints as \enquote{$<5$} only if it holds one to four;
@@ -1819,23 +2118,46 @@ def suppression_mask(table, row_totals=True, column_totals=True):
     while changed:
         changed = False
         for kind, index, cells in lines:
-            if sum(hidden[i][j] for i, j in cells) != 1:
+            if (kind, index) in totals or not determined(
+                    [table[i][j] for i, j in cells if hidden[i][j]]):
                 continue
-            visible = [(table[i][j] == 0, table[i][j], (i, j))
-                       for i, j in cells if not hidden[i][j]]
+            visible = [(table[i][j], (i, j)) for i, j in cells
+                       if not hidden[i][j] and table[i][j] > 0]
             if visible:
-                _, _, (i, j) = min(visible)
+                _, (i, j) = min(visible)
                 hidden[i][j] = changed = True
-            elif (kind, index) not in totals:
+            else:
                 totals.add((kind, index))
     return hidden, totals
+
+
+def determined(values):
+    """Return whether a line's hidden cells give a small one away.
+
+    `values` are the hidden cells of a line whose total is printed.  A
+    reader knows that a cell shown as '<5' holds 1--4, that one shown
+    as '---' holds at least 5, and their sum (the total minus the
+    visible cells); a small cell is given away if that leaves it only
+    one possible value.
+    """
+    small = [v for v in values if v in SMALL_COUNTS]
+    large = [v for v in values if v not in SMALL_COUNTS]
+    if not small:
+        return False
+    rest = sum(values)
+    others = len(small) - 1
+    highest = min(4, rest - others - 5 * len(large))
+    lowest = 1 if large else max(1, rest - 4 * others)
+    return highest <= lowest
 @
 
 The helper is checked over every count from 0 to 200, and the mask on
-random tables: no visible cell may hold one to four, and no printed
-total may leave exactly one hidden cell in its line.
-The second property is the one that makes secondary suppression work,
-so it is checked as a property rather than on one example.
+random tables: no visible cell may hold one to four, and in every line
+whose total is printed, each small hidden cell must keep at least two
+values that agree with what the table shows.
+The second check enumerates those values by brute force, rather than
+by the formula of [[determined]], so that the test does not repeat the
+code it checks.
 
 <<test functions>>=
 def test_count_text_never_prints_one_to_four():
@@ -1860,6 +2182,14 @@ def test_a_large_hidden_cell_is_not_called_small():
   assert cell_text(40, False) == "40"
 
 
+def test_instrument_pair_hides_every_small_rest():
+  assert instrument_pair(99, 100, 82, 82) == ("95--99", "80--82")
+  assert instrument_pair(81, 100, 81, 82) == ("80--84", "80--82")
+  assert instrument_pair(90, 100, 82, 82) == ("90", "82")
+  assert instrument_pair(60, 100, 50, 82) == ("60", "50")
+  assert instrument_pair(88, 100, 72, 82) == ("85--89", "70--74")
+
+
 def test_count_of_hides_a_small_rest():
   for total in range(5, 60):
     for n in range(total + 1):
@@ -1872,23 +2202,60 @@ def test_count_of_hides_a_small_rest():
         assert text == str(n)
 
 
-def test_suppression_leaves_no_line_with_one_hidden_cell():
+def feasible_small_values(values):
+  """Return, per small hidden value, the values a reader cannot rule out.
+
+  Brute force: every assignment of 1--4 to the small cells and 5 or
+  more to the large ones that sums to the same total.
+  """
+  small = [k for k, v in enumerate(values) if 1 <= v <= 4]
+  rest = sum(values)
+  options = [range(1, 5) if 1 <= v <= 4 else range(5, rest + 1)
+             for v in values]
+  found = {k: set() for k in small}
+
+  def walk(k, chosen, left):
+    if k == len(values):
+      if left == 0:
+        for m in small:
+          found[m].add(chosen[m])
+      return
+    for value in options[k]:
+      if value > left:
+        break
+      walk(k + 1, chosen + [value], left - value)
+
+  walk(0, [], rest)
+  return found
+
+
+def test_suppression_leaves_every_small_cell_ambiguous():
   generator = random.Random(2)
-  for _ in range(500):
-    rows, columns = generator.randint(1, 4), generator.randint(2, 5)
-    table = [[generator.choice([0, 1, 2, 3, 6, 9, 20])
+  for _ in range(400):
+    rows, columns = generator.randint(1, 3), generator.randint(2, 5)
+    table = [[generator.choice([0, 1, 2, 3, 5, 6, 9, 14])
               for _ in range(columns)] for _ in range(rows)]
     hidden, totals = suppression_mask(table)
+    lines = [(("row", i), [(i, j) for j in range(columns)])
+             for i in range(rows)]
+    lines += [(("column", j), [(i, j) for i in range(rows)])
+              for j in range(columns)]
     for i in range(rows):
       for j in range(columns):
         if 1 <= table[i][j] <= 4:
           assert hidden[i][j]
-    for i in range(rows):
-      if ("row", i) not in totals:
-        assert sum(hidden[i]) != 1
-    for j in range(columns):
-      if ("column", j) not in totals:
-        assert sum(hidden[i][j] for i in range(rows)) != 1
+    for name, cells in lines:
+      if name in totals:
+        continue
+      values = [table[i][j] for i, j in cells if hidden[i][j]]
+      for options in feasible_small_values(values).values():
+        assert len(options) >= 2, (table, name)
+
+
+def test_a_small_cell_beside_a_six_is_protected():
+  hidden, totals = suppression_mask([[50, 1, 0, 5, 20]],
+                                    column_totals=False)
+  assert sum(hidden[0]) >= 3 or ("row", 0) in totals
 @
 
 \subsection{Writing tables}
@@ -1935,7 +2302,7 @@ apart.
 PREDICTORS = [
     ("programmed_before", "H4", +1), ("confidence", "H4", +1),
     ("deep", "H1", +1), ("surface", "H1", -1),
-    ("labs_done", "H2", +1), ("labs_on_time", "H2", +1),
+    ("labs_done", "H2", +1), ("labs_before_due", "H2", +1),
     ("first_try_labs", "H2", +1), ("lab_resubmissions", "H2", -1),
     ("failed_once", "H2", -1), ("excel_done", "H2", +1),
     ("excel_first_try", "H2", +1),
@@ -1943,6 +2310,7 @@ PREDICTORS = [
     ("ep3_first_right", "H3", +1), ("practice_passed", "H3", +1),
     ("days_first_practice", "H3", +1),
     ("practice_first_right", "H3", +1), ("practice_gain", "H3", +1),
+    ("ep3_first_answered_right", "sens.", +1),
     ("deep_motive", "expl.", 0), ("deep_strategy", "expl.", 0),
     ("surface_motive", "expl.", 0), ("surface_strategy", "expl.", 0),
     ("debug_pre", "expl.", 0), ("terminal_pre", "expl.", 0),
@@ -1970,6 +2338,58 @@ def present_predictors(df):
 def is_binary(series):
     """Return whether a column holds only 0 and 1 (besides missing)."""
     return set(series.dropna().unique()) <= {0, 1}
+@
+
+A binary predictor and the binary outcome make a two-by-two table, and
+the tables print enough to rebuild it: the risk difference, the shares
+by outcome group and the group sizes.
+A binary predictor is therefore described and tested only if no cell
+of that table holds one to four students, in either outcome version,
+since a cell that is safe in one version can be small in the other and
+the two versions' tables can be read together.
+
+<<functions>>=
+def two_by_two(x, y):
+    """Return the 2x2 counts [[x=1&y=1, x=1&y=0], [x=0&y=1, x=0&y=0]]."""
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    return [[int(((x == a) & (y == b)).sum()) for b in (1, 0)]
+            for a in (1, 0)]
+
+
+def small_cells(df, name, outcome="pass"):
+    """Return whether a binary column makes a small 2x2 cell.
+
+    The table is the column against `outcome` (the column name without
+    the version suffix), among the students who wrote, in either
+    outcome version.
+    """
+    if not is_binary(df[name]):
+        return False
+    for suffix in VERSIONS:
+        rows = df[[name, f"{outcome}{suffix}"]].dropna()
+        cells = two_by_two(rows[name], rows[f"{outcome}{suffix}"])
+        if any(n in SMALL_COUNTS for row in cells for n in row):
+            return True
+    return False
+@
+
+The gate is checked on an invented cohort where the predictor's
+table is safe as graded but has a cell of three with question~20
+credited: it must close for both versions.
+
+<<test functions>>=
+def test_a_small_cell_in_either_version_closes_the_gate():
+  x = [1] * 20 + [0] * 20
+  graded = [1] * 10 + [0] * 10 + [1] * 10 + [0] * 10
+  credited = [1] * 17 + [0] * 3 + [1] * 10 + [0] * 10
+  df = pd.DataFrame({"x": x, "pass": graded, "pass_q20": credited})
+  assert small_cells(df, "x")
+  df["pass_q20"] = graded
+  assert not small_cells(df, "x")
+  df["pass_q20"] = [1] * 10 + [0] * 10 + [1] * 18 + [0] * 2
+  assert small_cells(df, "x")
+  df["x"] = np.linspace(0, 1, 40)
+  assert not small_cells(df, "x")
 @
 
 \subsection{Flow and instruments}
@@ -2000,8 +2420,9 @@ def flow_table(df, check, out):
         f" student in the exam's Canvas room.  Of all"
         f" {check.get('enrolled', '?')} students enrolled in the course,"
         f" the columns count those who consented to research (the last"
-        f" column; {check.get('consented_not_enrolled', 0)} more consented"
-        f" but are no longer enrolled and are left out).  For comparison, all students who wrote:"
+        f" column; {count_text(check.get('consented_not_enrolled', 0))}"
+        f" more consented but are no longer enrolled and are left out)."
+        f"  For comparison, all students who wrote:"
         f" {check['wrote']} wrote, {check['passed']} passed as graded,"
         f" {check['passed_q20']} with question~20 credited.",
         "tab:patterns-flow",
@@ -2009,12 +2430,40 @@ def flow_table(df, check, out):
         + ["Consented"],
         rows,
     )
+    consent_table(check, out)
     return counts
+
+
+def consent_table(check, out):
+    """Write consent.tex: the consent answers of the enrolled students."""
+    answers = check.get("consent")
+    if not answers:
+        return
+    table = [[answers[a] for a in CONSENT_ANSWERS]]
+    hidden, totals = suppression_mask(table, column_totals=False)
+    write_table(
+        os.path.join(out, "consent.tex"),
+        f"The answers to the consent item of the background quiz among"
+        f" the {check.get('enrolled', '?')} students enrolled in DD1317"
+        f" (prgi26), read from the quiz's CSV report (the fetch refuses"
+        f" any other format), the latest attempt of each: only yes is"
+        f" consent.  No is an answer of false; no answer is the item"
+        f" left blank.",
+        "tab:patterns-consent",
+        [a.capitalize() for a in CONSENT_ANSWERS] + ["Enrolled"],
+        [[cell_text(n, hidden[0][j]) for j, n in enumerate(table[0])]
+         + ["---" if ("row", 0) in totals else check.get("enrolled")]],
+        columns="r" * (len(CONSENT_ANSWERS) + 1),
+    )
 @
 
 The instrument table counts, for each instrument, how many consenting
 students have it, and how many of those who wrote the exam do; these
 are the $n$ every later table is bounded by.
+The two counts together also say how many of those who did not write
+have it, so the rule for small rests applies to three differences at
+once: if any of them is one to four, both counts are printed as the
+block of five that holds them.
 
 <<constants>>=
 INSTRUMENTS = [
@@ -2051,6 +2500,29 @@ def instrument_counts(df):
     return result
 
 
+def bucket(n, total):
+    """Return the block of five that holds `n`, capped at `total`."""
+    low = 5 * (n // 5)
+    high = min(low + 4, total)
+    return str(low) if low == high else f"{low}--{high}"
+
+
+def instrument_pair(n, total, w, wrote):
+    """Return the two printed counts of an instrument row.
+
+    `n` of `total` consenting students have the instrument, `w` of the
+    `wrote` who wrote.  If the students without it number one to four
+    among all, the writers or the others, both counts print as blocks
+    of five, so that neither difference gives them away.
+    """
+    if n in SMALL_COUNTS or w in SMALL_COUNTS:
+        return count_text(n), count_text(w)
+    rests = (total - n, wrote - w, (total - wrote) - (n - w))
+    if any(r in SMALL_COUNTS for r in rests):
+        return bucket(n, total), bucket(w, wrote)
+    return str(n), str(w)
+
+
 def instrument_table(df, out):
     """Write instruments.tex and return the counts."""
     counts = instrument_counts(df)
@@ -2058,10 +2530,14 @@ def instrument_table(df, out):
         os.path.join(out, "instruments.tex"),
         f"The number of consenting students (of {len(df)}) who have each"
         f" instrument, and the number of those who also wrote the exam"
-        f" (of {int(df['pass'].notna().sum())}).",
+        f" (of {int(df['pass'].notna().sum())}).  A range such as"
+        f" 120--124 is printed where an exact count would give away that"
+        f" fewer than five students lack the instrument, among all, among"
+        f" those who wrote, or among those who did not.",
         "tab:patterns-instruments",
         ["Instrument", "Consenting", "Wrote the exam"],
-        [[label, count_of(n, len(df)), count_of(w, df["pass"].notna().sum())]
+        [[label, *instrument_pair(n, len(df), w,
+                                  int(df["pass"].notna().sum()))]
          for label, n, w in counts],
         columns="lrr",
     )
@@ -2166,7 +2642,11 @@ def group_counts(groups, name):
 
 
 def descriptive_table(df, suffix, out):
-    """Write descriptives<suffix>.tex for the students who wrote."""
+    """Write descriptives<suffix>.tex for the students who wrote.
+
+    A binary predictor with a small cell in its 2x2 table against the
+    outcome, in either version, gets no shares (see `small_cells`).
+    """
     wrote = df[df[f"pass{suffix}"].notna()]
     groups = [wrote[wrote[f"pass{suffix}"] == k] for k in (0, 1)]
     rows = []
@@ -2174,8 +2654,11 @@ def descriptive_table(df, suffix, out):
         c for c in DESCRIBED_ONLY if c in df]
     for name in names:
         binary = is_binary(df[name])
-        cells = [describe_binary(g[name]) if binary else describe(g[name])
-                 for g in groups]
+        if binary and small_cells(df, name):
+            cells = ["---", "---"]
+        else:
+            cells = [describe_binary(g[name]) if binary
+                     else describe(g[name]) for g in groups]
         rows.append([tex_escape(name)] + group_counts(groups, name)
                     + cells)
     write_table(
@@ -2190,6 +2673,24 @@ def descriptive_table(df, suffix, out):
         ["Predictor", "$n$ failed", "$n$ passed", "Failed", "Passed"],
         rows,
     )
+@
+
+The two summaries are checked at their thresholds: four values are
+too few for a median and five are enough; a share is withheld when
+either the ones or the zeros number fewer than five.
+
+<<test functions>>=
+def test_describe_needs_five_values():
+  assert describe(pd.Series([1.0, 2.0, 3.0, 4.0])) == "---"
+  assert describe(pd.Series([1.0, 2.0, 3.0, 4.0, 5.0])) \
+    == "3.00 [2.00, 4.00]"
+  assert describe(pd.Series([1.0, 2.0, 3.0, 4.0, None])) == "---"
+
+
+def test_describe_binary_withholds_small_counts():
+  assert describe_binary(pd.Series([1] * 5 + [0] * 5)) == "50\\,\\%"
+  assert describe_binary(pd.Series([1] * 4 + [0] * 6)) == "---"
+  assert describe_binary(pd.Series([1] * 6 + [0] * 4)) == "---"
 @
 
 \subsection{Effect sizes}
@@ -2270,6 +2771,16 @@ both unstable and close to revealing them.
 BOOTSTRAP = 2000
 SEED = 20261126
 <<functions>>=
+def predictor_rng(name):
+    """Return a random generator seeded by SEED and the predictor's name.
+
+    Each predictor has its own stream, so its interval does not change
+    when another predictor is added to or removed from the list.
+    """
+    return np.random.default_rng([SEED, zlib.crc32(name.encode())])
+
+
+
 def bootstrap_interval(statistic, columns, rng, resamples=None):
     """Return the 95 % percentile interval of `statistic` over resamples.
 
@@ -2320,6 +2831,11 @@ def association(x, y, kind, rng):
     return effect, low, high, p
 @
 
+Each predictor's resamples come from a generator seeded by the fixed
+seed and the predictor's name, so that the intervals are the same on a
+rerun and an interval does not move when the list of predictors
+changes.
+
 The bootstrap and the association are checked on a synthetic cohort
 in which the predictor determines passing: the effect is then strongly
 positive with an interval above zero, and a predictor of pure noise
@@ -2363,20 +2879,21 @@ outcome versions.
 <<functions>>=
 def bivariate(df, suffix):
     """Return {predictor: {hypothesis, sign, n, pass:(...), total:(...)}}."""
-    rng = np.random.default_rng(SEED)
     wrote = df[df[f"pass{suffix}"].notna()]
     results = {}
     for name, hypothesis, sign in present_predictors(df):
+        rng = predictor_rng(name)
         rows = wrote[[name, f"pass{suffix}", f"total_right{suffix}"]
                      ].dropna()
+        withheld = (float("nan"),) * 4
+        gated = small_cells(df, name)
         results[name] = {
             "hypothesis": hypothesis, "sign": sign, "n": len(rows),
             "wrote": len(wrote),
-            "pass": association(rows[name], rows[f"pass{suffix}"],
-                                "pass", rng),
-            "total": association(rows[name],
-                                 rows[f"total_right{suffix}"],
-                                 "total", rng),
+            "pass": withheld if gated else association(
+                rows[name], rows[f"pass{suffix}"], "pass", rng),
+            "total": withheld if gated else association(
+                rows[name], rows[f"total_right{suffix}"], "total", rng),
         }
     for kind in ("pass", "total"):
         names = [n for n in results
@@ -2436,6 +2953,30 @@ def bivariate_table(results, df, suffix, out):
     )
 @
 
+The table function is checked on the synthetic cohort, with columns
+named as two of the listed predictors: [[n]] counts the students who
+wrote and have the predictor; a predictor's interval is the same with
+and without the other column, which the per-predictor seeds promise;
+and a binary predictor with a small cell gets no statistic.
+
+<<test functions>>=
+def test_bivariate_counts_seeds_and_gates():
+  cohort = synthetic_cohort(n=60)
+  cohort["deep"] = cohort["skill"]
+  cohort["surface"] = cohort["noise"]
+  cohort.loc[:4, "deep"] = None
+  cohort.loc[55:, "pass"] = None
+  both = bivariate(cohort, "")
+  alone = bivariate(cohort.drop(columns=["deep"]), "")
+  assert both["deep"]["n"] == 50 and both["deep"]["wrote"] == 55
+  assert both["surface"]["pass"] == alone["surface"]["pass"]
+  assert both["surface"]["total"] == alone["surface"]["total"]
+  cohort["programmed_before"] = (cohort["pass"] == 1).astype(float)
+  cohort.loc[:2, "programmed_before"] = 1 - cohort.loc[:2, "pass"]
+  gated = bivariate(cohort, "")["programmed_before"]
+  assert all(math.isnan(v) for v in gated["pass"] + gated["total"])
+@
+
 \subsection{The fixed models}
 
 The models are fitted on complete cases among the students who wrote.
@@ -2454,7 +2995,7 @@ The linear model of the number right uses HC3 standard errors.
 MODELS = {
     "A": ["programmed_before", "deep", "surface"],
     "B": ["programmed_before", "deep", "surface", "concept_mid",
-          "labs_on_time", "first_try_labs"],
+          "labs_before_due", "first_try_labs"],
     "Preparation": ["practice_attempts", "ep3_first_right"],
 }
 <<functions>>=
@@ -2577,7 +3118,8 @@ def model_table(df, out):
         " would give the outcomes of the few left out).  Model A: prior"
         " experience and"
         " approach to learning; Model B: A plus the mid-course concept"
-        " score, punctuality and first tries on labs 3 and 6; the"
+        " score, labs 3 and 6 handed in before the nominal due date, and"
+        " first tries on them; the"
         " preparation model: practice-exam attempts and the first attempt"
         " at practice exam 3, among those who tried it, an association"
         " with preparation, not an effect.  Pass: odds ratio from a"
@@ -2822,25 +3364,35 @@ def reliability_table(df, out):
 @
 
 The missing-data check compares the pass rate of the students who
-wrote and have an instrument with that of those who wrote and lack it.
+wrote and have an instrument with that of those who wrote and lack it,
+for every instrument that some writers lack, under the same two-by-two
+gate as a binary predictor.
 
 <<constants>>=
 MISSING_CHECKS = [("Background quiz", "programmed_before"),
                   ("R-SPQ-2F", "deep"), ("Debugging pre-quiz", "debug_pre"),
                   ("Terminal pre-quiz", "terminal_pre"),
-                  ("Five catch-up concept quizzes", "concept_mid")]
+                  ("Five catch-up concept quizzes", "concept_mid"),
+                  ("Containers, after", "containers_after"),
+                  ("Files, after", "files_after"),
+                  ("Practice exam 3, first attempt", "ep3_first_right")]
 <<functions>>=
 def missing_table(df, out):
     """Write missing.tex and return the rows of numbers per instrument."""
     result = {}
     rows = []
+    flags = pd.DataFrame({column: df[column].notna().astype(float)
+                          for _, column in MISSING_CHECKS if column in df})
+    for suffix in VERSIONS:
+        flags[f"pass{suffix}"] = df[f"pass{suffix}"]
     for suffix, version in VERSIONS.items():
         wrote = df[df[f"pass{suffix}"].notna()]
         for label, column in MISSING_CHECKS:
             have = wrote[column].notna().astype(int)
             effect = (risk_difference(have, wrote[f"pass{suffix}"])
                       if min(have.sum(), len(have) - have.sum())
-                      >= MIN_GROUP else float("nan"))
+                      >= MIN_GROUP and not small_cells(flags, column)
+                      else float("nan"))
             table = [[int(((have == a) & (wrote[f"pass{suffix}"] == b)
                            ).sum()) for b in (1, 0)] for a in (1, 0)]
             p = (stats.fisher_exact(table).pvalue
@@ -2856,13 +3408,36 @@ def missing_table(df, out):
         "Do the students missing an instrument pass at a different rate?"
         "  Among the consenting students who wrote: the number with and"
         " without the instrument, and the pass rate with minus without"
-        " (Fisher's exact test).  --- marks a group under five.",
+        " (Fisher's exact test).  --- marks a statistic withheld because"
+        " a group, or a cell of the table of having the instrument by"
+        " passing in either outcome version, has fewer than five"
+        " students.",
         "tab:patterns-missing",
         ["Instrument", "Outcome", "With", "Without", "Difference", "$p$"],
         rows,
         columns="llrrrr",
     )
     return result
+@
+
+The gate is checked on an invented cohort where ten writers lack the
+debugging pre-quiz and three of them pass with question~20 credited:
+the groups are large enough, but a cell is not, so no difference is
+printed for that instrument, while one without a small cell gets its
+difference.
+
+<<test functions>>=
+def test_missing_table_gates_small_cells(tmp_path):
+  n = 40
+  data = {column: [1.0] * n for _, column in MISSING_CHECKS}
+  data["pass"] = [1.0] * 20 + [0.0] * 20
+  data["pass_q20"] = [1.0] * 20 + [0.0] * 20
+  data["debug_pre"] = [1.0] * 30 + [None] * 10
+  data["pass_q20"][30:33] = [1.0] * 3
+  data["terminal_pre"] = [None] * 10 + [1.0] * 30
+  result = missing_table(pd.DataFrame(data), tmp_path)
+  assert math.isnan(result[("Debugging pre-quiz", "")][2])
+  assert not math.isnan(result[("Terminal pre-quiz", "")][2])
 @
 
 \subsection{The summary}
@@ -2873,6 +3448,13 @@ per hypothesis the effect sizes in both outcome versions.
 An association \enquote{holds in both} when its interval excludes zero
 in both versions with the same sign; for a hypothesis predictor the
 summary also says whether that sign is the expected one.
+The Benjamini--Hochberg $q$-values stand beside each interval, and an
+association that holds but has $q \geq 0.05$ in either version is
+labelled exploratory, not robust to multiplicity
+(\cref{sec:deviations}).
+For the models, each term is judged the same way on its odds ratio
+minus one and its linear coefficient, so that a term significant in
+one outcome version only is visible as such.
 This is the rule of \cref{sec:fixed-analysis} made mechanical, so that
 the summary cannot pick the version that looks better; intervals that
 exclude zero on opposite sides in the two versions are flagged as
@@ -2906,7 +3488,21 @@ def holds(first, second, sign=0):
     return verdict
 @
 
+The flag for multiplicity is checked as well: an association that
+holds with a $q$ under 0.05 in both versions is a result, one with a
+larger $q$ in either is not.
+
 <<test functions>>=
+def test_verdict_flags_q_values():
+  up = (0.3, 0.1, 0.5, 0.01)
+  graded = {"sign": 1, "pass": up, "q_pass": 0.01}
+  credited = {"sign": 1, "pass": up, "q_pass": 0.02}
+  assert verdict(graded, credited, "pass") == "both"
+  credited["q_pass"] = 0.2
+  assert verdict(graded, credited, "pass").endswith(
+    "not robust to multiplicity")
+
+
 def test_holds_needs_both_versions_with_one_sign():
   up, flat, down = (0.3, 0.1, 0.5, 0.01), (0.1, -0.1, 0.3, 0.3), \
     (-0.3, -0.5, -0.1, 0.01)
@@ -2919,6 +3515,37 @@ def test_holds_needs_both_versions_with_one_sign():
 @
 
 <<functions>>=
+def q_text(result, kind):
+    """Return a result's q-value as text."""
+    q = result.get(f"q_{kind}", float("nan"))
+    return "n/a" if math.isnan(q) else f"{q:.3f}"
+
+
+def verdict(graded, credited, kind):
+    """Return `holds` for one outcome, flagging q >= 0.05 in a version."""
+    result = holds(graded[kind], credited[kind], graded["sign"])
+    if result.startswith("both"):
+        qs = [r.get(f"q_{kind}", float("nan")) for r in (graded, credited)]
+        if any(math.isnan(q) or q >= 0.05 for q in qs):
+            result += "; exploratory, not robust to multiplicity"
+    return result
+
+
+def model_term(fit, kind, name):
+    """Return (estimate, low, high, p) of a model term, on the effect
+    scale: odds ratio minus one for the logistic model, so that zero
+    means no association in both, or None if there is no such fit."""
+    model = fit["logit"] if kind == "logit" else fit["ols"]
+    if model is None or name not in model.params:
+        return None
+    low, high = model.conf_int().loc[name]
+    estimate = model.params[name]
+    if kind == "logit":
+        return (math.exp(estimate) - 1, math.exp(low) - 1,
+                math.exp(high) - 1, model.pvalues[name])
+    return estimate, low, high, model.pvalues[name]
+
+
 def effect_text(r):
     """Return 'effect [low, high]' in plain text."""
     def plain(v):
@@ -2934,7 +3561,14 @@ def summary(df, check, flow, instruments, labs, results, fits, within,
              f"All students: {check['wrote']} wrote, {check['passed']}"
              f" passed, {check['passed_q20']} with Q20 credited;"
              f" {check.get('enrolled', '?')} enrolled in prgi26.",
-             f"Consented: {len(df)}.", ""]
+             f"Consented: {len(df)}."]
+    if check.get("consent"):
+        answers = [check["consent"][a] for a in CONSENT_ANSWERS]
+        hidden, _ = suppression_mask([answers], column_totals=False)
+        lines.append("Consent item among the enrolled: " + ", ".join(
+            f"{a} {cell_text(n, hidden[0][j], False)}"
+            for j, (a, n) in enumerate(zip(CONSENT_ANSWERS, answers))))
+    lines.append("")
     for suffix, label in VERSIONS.items():
         hidden, totals = suppression_mask([flow[suffix]],
                                           column_totals=False)
@@ -2962,29 +3596,37 @@ def summary(df, check, flow, instruments, labs, results, fits, within,
         g, c = graded[name], credited.get(name)
         if c is None:
             continue
-        lines.append(
-            f"- {g['hypothesis']} {name}"
-            f" (n={count_of(g['n'], g['wrote'], False)}): pass"
-            f" {effect_text(g['pass'])} / Q20 {effect_text(c['pass'])}"
-            f" -> {holds(g['pass'], c['pass'], g['sign'])}; right"
-            f" {effect_text(g['total'])} / Q20 {effect_text(c['total'])}"
-            f" -> {holds(g['total'], c['total'], g['sign'])}")
-    lines += ["", "## Models", ""]
-    for (model, suffix), fit in fits.items():
-        terms = []
+        parts = []
+        for kind, label in (("pass", "pass"), ("total", "right")):
+            parts.append(
+                f"{label} {effect_text(g[kind])} q {q_text(g, kind)} /"
+                f" Q20 {effect_text(c[kind])} q {q_text(c, kind)} ->"
+                f" {verdict(g, c, kind)}")
+        lines.append(f"- {g['hypothesis']} {name}"
+                     f" (n={count_of(g['n'], g['wrote'], False)}): "
+                     + "; ".join(parts))
+    lines += ["", "## Models (term: graded / Q20 -> holds)", ""]
+    for model in MODELS:
+        graded_fit, credited_fit = fits[(model, "")], fits[(model, "_q20")]
+        notes = "; ".join(f"{VERSIONS[s]}: {fits[(model, s)]['note']}"
+                          for s in VERSIONS if fits[(model, s)]["note"])
+        lines.append(f"- Model {model}, n="
+                     f"{count_of(graded_fit['n'], graded_fit['wrote'], False)}"
+                     + (f" ({notes})" if notes else ""))
         for name in MODELS[model]:
-            if fit["logit"] is not None and name in fit["logit"].params:
-                low, high = np.exp(fit["logit"].conf_int().loc[name])
-                terms.append(f"{name} OR {math.exp(fit['logit'].params[name]):.2f}"
-                             f" [{low:.2f}, {high:.2f}]")
-            if name in fit["ols"].params:
-                low, high = fit["ols"].conf_int().loc[name]
-                terms.append(f"{name} b {fit['ols'].params[name]:.2f}"
-                             f" [{low:.2f}, {high:.2f}]")
-        note = f" ({fit['note']})" if fit["note"] else ""
-        lines.append(f"- {model}, {VERSIONS[suffix]}:"
-                     f" n={count_of(fit['n'], fit['wrote'], False)}{note}; "
-                     + "; ".join(terms))
+            for kind in ("logit", "ols"):
+                pair = [model_term(f, kind, name)
+                        for f in (graded_fit, credited_fit)]
+                if None in pair:
+                    continue
+                shown = pair
+                if kind == "logit":
+                    shown = [tuple(v + 1 for v in r[:3]) + r[3:]
+                             for r in pair]
+                label = "OR" if kind == "logit" else "b"
+                lines.append(
+                    f"  - {name} {label} {effect_text(shown[0])} /"
+                    f" {effect_text(shown[1])} -> {holds(*pair)}")
     lines += ["", "## Within students", ""]
     for (kind, suffix), (beta, low, high, p, students, n) in within.items():
         lines.append(f"- {kind}, {VERSIONS[suffix]}: beta"
