@@ -3236,6 +3236,32 @@ def sibling_consent():
     )
 @
 
+The choice between the two sources is a function of its own, taking
+the second source as an argument, so that the self-test can hand it a
+stand-in and check the choice without Canvas: the course-start
+report's consent if it has the column, else the second source's, and
+if neither answers, a stop rather than a [[None]] that
+[[filter_consent]] would take as \enquote{keep every row}.
+
+<<the consent filter>>=
+def consent_set(reports, second_source):
+    """Return the consent set, from the start quiz or `second_source`.
+
+    `reports` maps quiz titles to fetched rows; `second_source` is a
+    function returning a consent set or None.  Exits if neither source
+    has consent answers.
+    """
+    consent_title, consent_text = load_consent()
+    students = consenting(reports.get(consent_title), consent_text)
+    if students is None:
+        print(f"note: no consent answers in {consent_title!r};"
+              f" reading them from {SIBLING_CONSENT_QUIZ!r}")
+        students = second_source()
+    if students is None:
+        sys.exit("no consent answers in either source; extracting nothing")
+    return students
+@
+
 A student's cell in the report holds the chosen answer's text.
 We match it against the question's choices, normalised on both sides,
 and record the chosen position; matching on text rather than position
@@ -3470,9 +3496,36 @@ else:
               " who answered no")
 @
 
+Last, the choice of source itself, as the first cohort meets it: no
+course-start report at all.
+The second source's set must then be the one used, so that the
+non-consenter is dropped; and when the second source has no answers
+either, the program must stop rather than return [[None]], which would
+keep every row.
+
+<<check identity and consent on stand-ins>>=
+with contextlib.redirect_stdout(io.StringIO()):
+    chosen = consent_set({}, lambda: {"stu001"})
+if filter_consent([{STUDENT: "One", LOGIN_COLUMN: "stu001"},
+                   {STUDENT: "Two", LOGIN_COLUMN: "stu002"}],
+                  chosen) != [{STUDENT: "One", LOGIN_COLUMN: "stu001"}]:
+    failures += 1
+    print("FAIL: without a start report the sibling's consent is not used")
+try:
+    with contextlib.redirect_stdout(io.StringIO()):
+        consent_set({}, lambda: None)
+except SystemExit:
+    pass
+else:
+    failures += 1
+    print("FAIL: with no consent source the extraction does not stop")
+@
+
 The main function ties the pieces together: load the key, fetch every
 quiz's report, derive the consenting students from the course-start
-report or, failing that, from the sibling's background quiz, accumulate the tidy rows of those students only, write them to
+report or, failing that, from the sibling's background quiz
+([[consent_set]]), accumulate the tidy rows of those students only,
+write them to
 the output CSV and print the summaries.
 Quizzes without responses yet are reported and skipped, so the program
 can run mid-course; the reports are all fetched before any is tidied,
@@ -3504,14 +3557,7 @@ def main():
             print(f"skipping {quiz_title!r}: no responses yet")
             continue
         reports[quiz_title] = report
-    consent_title, consent_text = load_consent()
-    students = consenting(reports.get(consent_title), consent_text)
-    if students is None:
-        print(f"note: no consent answers in {consent_title!r};"
-              f" reading them from {SIBLING_CONSENT_QUIZ!r}")
-        students = sibling_consent()
-    if students is None:
-        sys.exit("no consent answers in either source; extracting nothing")
+    students = consent_set(reports, sibling_consent)
     rows = []
     for quiz_title, report in reports.items():
         rows.extend(tidy_rows(quiz_title, key[quiz_title],
