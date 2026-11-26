@@ -287,4 +287,1422 @@ No student's name, login or other identifier leaves the data
 directory outside the repository; the output is aggregate tables in
 which a count of one to four is printed as \enquote{$<5$}.
 
+\section{The program as a whole}
+\label{sec:overview}
+
+The program runs in three stages, each reading only what the stage
+before it wrote:
+\begin{description}
+\item[fetch] reads Canvas, read-only, and writes one raw file per
+  instrument into the data directory, holding only the consenting
+  students' rows; the exam totals of all students are computed in
+  memory on the way and kept as counts.
+\item[derive] turns the raw files into the per-student table
+  [[analysis.csv]], one row per consenting student, keyed by login ID,
+  with the variables of \cref{sec:predictors} and the outcomes of
+  \cref{sec:outcomes}.
+\item[analyse] reads [[analysis.csv]] alone and writes the aggregate
+  tables, as \LaTeX{} files and a short Markdown summary, into the
+  data directory's [[out]] subdirectory.
+\end{description}
+Keeping the stages apart lets the analysis be rerun, when the grades
+are final or the attendance list arrives, without asking Canvas again,
+and it keeps the one stage that needs credentials small.
+
+Two properties hold the privacy arrangement together.
+First, every per-student file lives in a data directory outside every
+git repository, created with permissions for its owner only; the
+program never writes a per-student value anywhere else and never
+prints one.
+Second, the consent set is applied twice: when the raw files are
+written and again when [[analysis.csv]] is derived, from the consent
+set of the latest fetch.
+A student who withdraws consent therefore disappears from every file
+at the next run, even from raw files left over from an earlier one.
+
+<<[[exam_patterns.py]]>>=
+"""Who passed the DD1317 computer exam: an exploratory analysis.
+
+Tangled from exam-patterns.nw, which states the hypotheses and the
+fixed analysis.  Three stages: `fetch` (Canvas, read-only, needs
+canvaslms credentials), `derive` (raw files to analysis.csv) and
+`analyse` (analysis.csv to aggregate tables in out/).  All per-student
+files live in the data directory (EXAM_PATTERNS_DATA, default
+../exam-patterns-data), outside the repository; only consenting
+students' rows are kept.
+"""
+
+<<imports>>
+<<constants>>
+<<functions>>
+
+if __name__ == "__main__":
+    main()
+@
+
+\section{Where the data live}
+
+The data directory sits next to the repository by default, since the
+sibling studies' repositories sit there too, and can be moved with an
+environment variable or the [[--data]] option.
+The program sets its file-creation mask so that everything it writes
+is readable by its owner alone, whatever the directory's permissions
+were.
+
+<<imports>>=
+import argparse
+import contextlib
+import csv
+import datetime
+import io
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+<<constants>>=
+REPOSITORY = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_DATA = os.path.join(REPOSITORY, "..", "exam-patterns-data")
+<<functions>>=
+def data_directory(option=None):
+    """Return the data directory, created owner-only if missing.
+
+    The `--data` option wins over the `EXAM_PATTERNS_DATA` environment
+    variable, which wins over the directory next to the repository.
+    """
+    path = os.path.abspath(
+        option or os.environ.get("EXAM_PATTERNS_DATA") or DEFAULT_DATA
+    )
+    os.makedirs(os.path.join(path, "raw"), mode=0o700, exist_ok=True)
+    os.makedirs(os.path.join(path, "out"), mode=0o700, exist_ok=True)
+    return path
+@
+
+Every file is a CSV file with a header, read and written through two
+helpers, so the encoding and the newline handling are decided once.
+Values are written as text; [[None]] becomes the empty string, which
+is also how a missing value comes back.
+
+<<functions>>=
+def write_rows(path, rows, fieldnames):
+    """Write `rows` (dicts) to the CSV file at `path`."""
+    with open(path, "w", newline="", encoding="utf-8") as outfile:
+        writer = csv.DictWriter(
+            outfile, fieldnames=fieldnames, extrasaction="ignore"
+        )
+        writer.writeheader()
+        for row in rows:
+            writer.writerow(
+                {key: "" if value is None else value
+                 for key, value in row.items()}
+            )
+
+
+def read_rows(path):
+    """Return the rows of the CSV file at `path` as dicts."""
+    with open(path, newline="", encoding="utf-8") as infile:
+        return list(csv.DictReader(infile))
+@
+
+\section{Fetching from Canvas}
+\label{sec:fetch}
+
+The fetch stage is the only one that talks to Canvas.
+It reuses the sibling debugging study's code wherever that code
+already reads an instrument: its [[analyze_quiz]] module fetches the
+student-analysis report of a New Quiz and attaches the login IDs, and
+its [[analyze_rspq]] module knows the R-SPQ-2F items.
+What the sibling does not read --- assignment submissions with their
+history, the answer-level tables of the exam and the practice exams,
+FeedbackFruits progress, page views --- is read here, through
+[[canvasapi]] with the credentials [[canvaslms]] keeps, or through the
+[[canvaslms]] command itself where it already produces the needed
+table.
+
+The fetchers are thin: each returns plain rows, and every decision
+about what a row means is made by a pure function that the derive
+stage calls and the tests exercise.
+The fetchers themselves are not tested offline.
+A recorded replay of their responses would be a recording of
+students' answers, which would have to be pseudonymised before it
+could sit in a public repository, and a hand-written imitation would
+encode only what we believe Canvas returns.
+Their check is the live run instead: it must reproduce the exam totals
+known from the exam's own report (132 wrote, 55 passed, 68 with
+question~20 credited) and the per-instrument counts of Canvas's
+inventory.
+
+\subsection{The sibling study and the connection}
+
+The sibling repository is found next to this one unless [[VT_DEBUG]]
+names it; its modules are imported on first use, so the derive and
+analyse stages, and most tests, run without it.
+
+<<constants>>=
+DEFAULT_VT_DEBUG = os.path.join(REPOSITORY, "..", "vt-debug")
+<<functions>>=
+def sibling(name):
+    """Import and return the named module of the debugging study."""
+    directory = os.path.abspath(
+        os.environ.get("VT_DEBUG") or DEFAULT_VT_DEBUG
+    )
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
+    return __import__(name)
+@
+
+The connection is made as the sibling makes it, from [[canvaslms]]'s
+configuration, so there is one set of credentials for every tool.
+
+<<functions>>=
+def connect():
+    """Return (Canvas object, host URL, token) from canvaslms's config."""
+    import appdirs
+    import canvaslms.cli
+    import canvaslms.cli.login
+    from canvasapi import Canvas
+
+    config = canvaslms.cli.read_configuration(
+        os.path.join(appdirs.user_config_dir("canvaslms"), "config.json")
+    )
+    host, token = canvaslms.cli.login.load_credentials(config)
+    if not host.startswith("http"):
+        host = f"https://{host}"
+    return Canvas(host, token), host, token
+@
+
+\subsection{The courses, the exam and the instruments}
+
+The course and the exam's course are fixed by their Canvas ids, and
+so is every graded instrument: the course room holds old copies of
+some labs from the previous year, under the same names, in the group
+\enquote{Imported Assignments}, and an id cannot pick the wrong one.
+The quizzes whose answers are read through a report or a table are
+named by title, since that is how the sibling and [[canvaslms]] find
+them.
+The exam opened at 13:00 on 26 November 2026; everything a student did
+from then on is not a predictor.
+
+<<constants>>=
+COURSE_ID = 63874
+COURSE_REGEX = "^prgi26$"
+EXAM_COURSE_ID = 69869
+EXAM_COURSE_REGEX = "^69869$"
+EXAM_REGEX = "^Datorprov *$"
+EXAM_START = datetime.datetime(2026, 11, 26, 12, 0,
+                               tzinfo=datetime.timezone.utc)
+PRACTICE_EXAMS = {1: "^Exempelprov 1$", 2: "^Exempelprov 2$",
+                  3: "^Exempelprov 3$"}
+LABS = {"lab0": 396752, "lab1": 395796, "lab2": 395799, "lab3": 390262,
+        "lab4": 390263, "lab5": 390264, "lab6": 390265}
+EXCEL_LABS = {"excel1": 390233, "excel2": 390234, "excel3": 390235,
+              "excel4": 390236}
+SCORED_QUIZZES = {
+    "debug_pre": 396832,
+    "terminal_pre": 394740,
+    "funcvars_after": 398787,
+    "conditionals_after": 398788,
+    "types_after": 398789,
+    "repetitions_after": 398790,
+    "tracing_after": 398791,
+    "classes_before": 398797,
+    "classes_after": 398798,
+    "containers_after": 398800,
+    "files_before": 398801,
+    "files_after": 398802,
+    "concepts_end": 398803,
+}
+@
+
+\subsection{Consent and background}
+
+The consent set comes from the first item of the background quiz,
+through the sibling's [[consenting]], exactly as the sibling filters
+its own data; without it nothing is fetched.
+The same report carries the two closed background items the analysis
+uses, how the student learned to program and how confident they are.
+Only those two answers are kept: the free-text items, which can name
+schools and people, stay in Canvas.
+The sibling's functions print warnings, and one of them names students
+who share a name; everything they print goes to a log in the data
+directory, not to the terminal.
+
+<<constants>>=
+BACKGROUND_ITEMS = {"how_learned": "How you learned",
+                    "confidence": "Confidence"}
+<<functions>>=
+def fetch_consent_and_background(log):
+    """Return (consent set, background rows of consenting students)."""
+    analyze_quiz = sibling("analyze_quiz")
+    with contextlib.redirect_stdout(log):
+        rows = analyze_quiz.fetch_report(
+            analyze_quiz.QUIZ_TITLES["background"],
+            analyze_quiz.titles_of("background"),
+        )
+    consent = analyze_quiz.consenting(rows)
+    if consent is None:
+        sys.exit("the background report has no consent column")
+    background = []
+    for row in rows:
+        login = analyze_quiz.student_of(row)
+        if login not in consent:
+            continue
+        record = {"login": login}
+        for key, title in BACKGROUND_ITEMS.items():
+            column = analyze_quiz.column_for(title, row.keys())
+            record[key] = row.get(column, "") if column else ""
+        background.append(record)
+    return consent, background
+@
+
+\subsection{The approach-to-learning questionnaire}
+
+The R-SPQ-2F answers come through the same report fetcher, keyed by
+the sibling's item titles, and are turned into the twenty item values
+(1--5) by the sibling's [[answers]], which returns [[None]] for a
+student who left an item out.
+Such a student is kept with empty items, so that the missing-data
+check can count them.
+
+<<functions>>=
+def fetch_rspq(consent, log):
+    """Return the R-SPQ-2F item rows of consenting students."""
+    analyze_quiz = sibling("analyze_quiz")
+    analyze_rspq = sibling("analyze_rspq")
+    with contextlib.redirect_stdout(log):
+        rows = analyze_quiz.fetch_report(
+            analyze_rspq.SURVEY_TITLES["start"],
+            analyze_rspq.survey_titles("start"),
+        )
+    result = []
+    for row in rows:
+        login = analyze_quiz.student_of(row)
+        if login not in consent:
+            continue
+        items = analyze_rspq.answers(row) or {}
+        result.append({"login": login} | items)
+    return result
+@
+
+\subsection{Rosters}
+
+The answer tables and the submissions name students by their Canvas
+user id, which is the same in both courses; the rosters translate it
+into the login ID that keys everything else.
+The exam course's student roster is also the definition of being
+registered for the exam: teachers and assistants are enrolled there
+too, but not as students.
+
+<<functions>>=
+def fetch_roster(canvas, course_id):
+    """Return {Canvas user id (str): login ID} for a course's students."""
+    course = canvas.get_course(course_id)
+    return {
+        str(user.id): user.login_id
+        for user in course.get_users(enrollment_type=["student"])
+        if getattr(user, "login_id", None)
+    }
+@
+
+\subsection{Submissions and their history}
+
+Labs and scored quizzes are read the same way: every submission with
+its history, one raw row per version, holding when the version was
+submitted and how it was graded.
+For a lab, the versions are what the first-try measure is made of; for
+a quiz that allows one attempt, the single version carries the score.
+The assignment's published due date is kept beside it, in a file of
+its own, since it is the same for everybody; a personal due date,
+which could reveal an accommodation, is not read.
+
+<<functions>>=
+def fetch_submissions(canvas, roster, consent):
+    """Return (version rows, assignment rows) for labs and quizzes."""
+    course = canvas.get_course(COURSE_ID)
+    versions, assignments = [], []
+    for name, assignment_id in (LABS | EXCEL_LABS
+                                | SCORED_QUIZZES).items():
+        assignment = course.get_assignment(assignment_id)
+        assignments.append({
+            "instrument": name,
+            "due_at": assignment.due_at or "",
+            "points_possible": assignment.points_possible,
+        })
+        for submission in assignment.get_submissions(
+            include=["submission_history"]
+        ):
+            login = roster.get(str(submission.user_id))
+            if login not in consent:
+                continue
+            history = getattr(submission, "submission_history", None) or []
+            for number, entry in enumerate(history, 1):
+                versions.append({
+                    "login": login,
+                    "instrument": name,
+                    "version": number,
+                    "submitted_at": entry.get("submitted_at") or "",
+                    "grade": entry.get("grade") or "",
+                    "score": entry.get("score"),
+                })
+    return versions, assignments
+@
+
+\subsection{The exam and the practice exams}
+
+The [[canvaslms]] command already turns a New Quiz's attempts into one
+row per answer: student, attempt, submission time, position, question
+id, points and whether the answer was right.
+The program runs it and parses its output in memory; the output never
+reaches the terminal or a file before the consent filter.
+
+<<functions>>=
+def answer_table(course_regex, quiz_regex):
+    """Return the rows of `canvaslms quizzes attempts --table`."""
+    command = [shutil.which("canvaslms") or "canvaslms", "--no-cache",
+               "quizzes", "attempts", "-c", course_regex,
+               "-a", quiz_regex, "--table"]
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode != 0:
+        sys.exit(f"canvaslms failed on {quiz_regex!r}"
+                 f" (exit {result.returncode})")
+    return list(csv.DictReader(io.StringIO(result.stdout),
+                               delimiter="\t"))
+@
+
+From the exam table the fetcher keeps, per consenting student, which
+questions were right and whether the full hour was used, never the
+minutes.
+On the way it computes the totals over all students --- how many
+wrote, how many passed as graded and with question~20 credited --- the
+check that the table is the exam's; only the three counts are kept.
+The pass rule itself, [[exam_outcomes]], is defined with the derive
+stage below.
+
+<<constants>>=
+QUESTIONS = 21
+FULL_HOUR_SECONDS = 59.5 * 60
+<<functions>>=
+def exam_answers(table):
+    """Return {Canvas user id: (rights by position, used the full hour)}.
+
+    `rights` maps position (1--21) to 1 or 0.
+    """
+    students = {}
+    for row in table:
+        rights, used_hour = students.setdefault(
+            row["student_id"], ({}, False)
+        )
+        if row["position"]:
+            rights[int(row["position"])] = int(row["right"] or 0)
+        elapsed = float(row["elapsed"] or 0)
+        students[row["student_id"]] = (
+            rights, used_hour or elapsed >= FULL_HOUR_SECONDS
+        )
+    return students
+
+
+def fetch_exam(exam_roster, consent):
+    """Return (exam rows of consenting students, all-student counts)."""
+    students = exam_answers(answer_table(EXAM_COURSE_REGEX, EXAM_REGEX))
+    counts = {"wrote": len(students), "passed": 0, "passed_q20": 0}
+    rows = []
+    for user_id, (rights, used_hour) in students.items():
+        outcome = exam_outcomes(rights)
+        counts["passed"] += outcome["pass"]
+        counts["passed_q20"] += outcome["pass_q20"]
+        login = exam_roster.get(user_id)
+        if login in consent:
+            rows.append({"login": login, "used_hour": int(used_hour)}
+                        | {f"q{p}": rights.get(p, 0)
+                           for p in range(1, QUESTIONS + 1)})
+    return rows, counts
+@
+
+The practice exams keep every answer row of the consenting students,
+with the student's name dropped and the elapsed time left out: the
+derive stage needs the positions, the question ids, the points and the
+submission times to judge each attempt by the questions it had
+(\cref{sec:practice}).
+
+<<constants>>=
+PRACTICE_FIELDS = ["login", "exam", "attempt", "submitted", "position",
+                   "question_id", "answer_given", "points", "right"]
+<<functions>>=
+def fetch_practice(roster, consent):
+    """Return the practice-exam answer rows of consenting students."""
+    rows = []
+    for number, regex in PRACTICE_EXAMS.items():
+        for row in answer_table(COURSE_REGEX, regex):
+            login = roster.get(row["student_id"])
+            if login not in consent:
+                continue
+            rows.append({
+                "login": login, "exam": number,
+                "attempt": row["attempt"], "submitted": row["submitted"],
+                "position": row["position"],
+                "question_id": row["question_id"],
+                "answer_given": int(bool((row["answer"] or "").strip())),
+                "points": row["points"], "right": row["right"],
+            })
+    return rows
+@
+
+\subsection{The two probes}
+
+Lecture notes and video lectures are FeedbackFruits activities; Canvas
+itself records almost nothing per student for them, but [[canvaslms
+fbf progress]] reads each student's progress per activity from
+FeedbackFruits.
+The fetcher keeps, per consenting student and activity, the progress
+percentage and whether the activity is notes or a video, which is all
+that [[notes_opened]] and [[videos_opened]] need.
+The progress is as of the fetch, not of the exam: FeedbackFruits keeps
+no history that the command reads, so a student who opened notes
+after the exam counts too; the fetch on the evening of the exam keeps
+that window to hours.
+
+<<constants>>=
+FBF_KINDS = {"notes": "(föreläsningsanteckningar",
+             "video": "(videoföreläsning)"}
+<<functions>>=
+def fbf_kind(title):
+    """Return 'notes', 'video' or None for a FeedbackFruits title."""
+    for kind, marker in FBF_KINDS.items():
+        if marker in title:
+            return kind
+    return None
+
+
+def fetch_fbf(roster, consent):
+    """Return (login, activity, kind, progress) rows of consenters."""
+    command = [shutil.which("canvaslms") or "canvaslms", "--no-cache",
+               "fbf", "progress", "-c", COURSE_REGEX,
+               "-a", "föreläsningsanteckningar|videoföreläsning",
+               "--json"]
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode != 0:
+        print(f"warning: fbf progress failed (exit {result.returncode});"
+              f" no engagement data")
+        return []
+    rows = []
+    for record in json.loads(result.stdout or "[]"):
+        login = roster.get(str(record.get("canvas_user_id")))
+        kind = fbf_kind(record.get("assignment") or "")
+        if login not in consent or kind is None:
+            continue
+        rows.append({"login": login, "activity": record["assignment"],
+                     "kind": kind,
+                     "progress": record.get("progress") or 0})
+    return rows
+@
+
+Canvas's course analytics give, per student, the number of page views
+and of participations in the course, in one paginated request; the
+probe keeps the two numbers for consenting students.
+
+<<functions>>=
+def fetch_page_views(host, token, roster, consent):
+    """Return (login, page views, participations) rows of consenters."""
+    import requests
+
+    url = (f"{host}/api/v1/courses/{COURSE_ID}"
+           f"/analytics/student_summaries?per_page=100")
+    rows = []
+    while url:
+        response = requests.get(
+            url, headers={"Authorization": f"Bearer {token}"}
+        )
+        if response.status_code != 200:
+            print(f"warning: page views unavailable"
+                  f" (HTTP {response.status_code})")
+            return []
+        for record in response.json():
+            login = roster.get(str(record.get("id")))
+            if login in consent:
+                rows.append({"login": login,
+                             "page_views": record.get("page_views"),
+                             "participations":
+                                 record.get("participations")})
+        url = response.links.get("next", {}).get("url")
+    return rows
+@
+
+\subsection{The fetch stage}
+
+The stage writes each instrument to its own raw file, the consent set
+first; the counts it prints are numbers of rows, never their contents.
+
+<<constants>>=
+RAW_FILES = {
+    "consent": ["login"],
+    "background": ["login"] + list(BACKGROUND_ITEMS),
+    "rspq": ["login"] + [f"item{i}" for i in range(1, 21)],
+    "registered": ["login"],
+    "submissions": ["login", "instrument", "version", "submitted_at",
+                    "grade", "score"],
+    "assignments": ["instrument", "due_at", "points_possible"],
+    "exam": ["login", "used_hour"]
+            + [f"q{p}" for p in range(1, QUESTIONS + 1)],
+    "practice": PRACTICE_FIELDS,
+    "fbf": ["login", "activity", "kind", "progress"],
+    "pageviews": ["login", "page_views", "participations"],
+}
+<<functions>>=
+def raw_path(data, name):
+    """Return the path of the raw file `name` in the data directory."""
+    return os.path.join(data, "raw", f"{name}.csv")
+
+
+def fetch(data):
+    """Fetch every instrument into the raw files of `data`."""
+    canvas, host, token = connect()
+    with open(os.path.join(data, "fetch.log"), "w") as log:
+        consent, background = fetch_consent_and_background(log)
+        rspq = fetch_rspq(consent, log)
+    roster = fetch_roster(canvas, COURSE_ID)
+    exam_roster = fetch_roster(canvas, EXAM_COURSE_ID)
+    versions, assignments = fetch_submissions(canvas, roster, consent)
+    exam, counts = fetch_exam(exam_roster, consent)
+    rows = {
+        "consent": [{"login": login} for login in sorted(consent)],
+        "background": background,
+        "rspq": rspq,
+        "registered": [{"login": login}
+                       for login in sorted(exam_roster.values())
+                       if login in consent],
+        "submissions": versions,
+        "assignments": assignments,
+        "exam": exam,
+        "practice": fetch_practice(roster, consent),
+        "fbf": fetch_fbf(roster, consent),
+        "pageviews": fetch_page_views(host, token, roster, consent),
+    }
+    for name, fieldnames in RAW_FILES.items():
+        write_rows(raw_path(data, name), rows[name], fieldnames)
+        print(f"{name}: {len(rows[name])} rows")
+    counts["enrolled"] = len(roster)
+    with open(os.path.join(data, "raw", "exam-check.json"), "w") as out:
+        json.dump(counts, out)
+    print(f"exam, all students: {counts}")
+@
+
+\section{Deriving one row per student}
+\label{sec:derive}
+
+The derive stage reads the raw files and computes the variables of
+\cref{sec:predictors} and the outcomes of \cref{sec:outcomes}.
+Each variable family has its own pure function, defined and tested
+here; [[derive]] at the end of the section only assembles them.
+
+The tests run on invented students ([[stu001]], [[stu002]], \ldots)
+and invented answers: no real datum is needed to check that a rule is
+applied as written, and none may enter the repository.
+
+<<[[test_exam_patterns.py]]>>=
+"""Tests of exam_patterns.py on synthetic students; no real data."""
+
+import csv
+import json
+import math
+import os
+import random
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import exam_patterns
+from exam_patterns import *
+
+<<test helpers>>
+<<test functions>>
+@
+
+\subsection{The exam outcomes}
+
+The pass rule is the exam's: an objective is passed with at least two
+of its three questions right, the exam with all seven objectives.
+The function computes every outcome twice, the second time with
+question~20 counted right for everybody, so that no later step can
+forget the sensitivity version.
+
+<<constants>>=
+OBJECTIVES = 7
+PER_OBJECTIVE = 3
+NEEDED_PER_OBJECTIVE = 2
+CREDITED_QUESTION = 20
+<<functions>>=
+def objective_results(rights):
+    """Return [passed objective 1, ..., passed objective 7] as 0/1."""
+    return [
+        int(sum(rights.get(PER_OBJECTIVE * k + i, 0)
+                for i in range(1, PER_OBJECTIVE + 1))
+            >= NEEDED_PER_OBJECTIVE)
+        for k in range(OBJECTIVES)
+    ]
+
+
+def exam_outcomes(rights):
+    """Return the exam outcomes, as graded and with question 20 credited.
+
+    `rights` maps position (1--21) to 1 or 0.  The keys are `pass`,
+    `objectives_passed`, `total_right` and `lo1`..`lo7`, and the same
+    with the suffix `_q20`.
+    """
+    result = {}
+    for suffix, credited in (("", False), ("_q20", True)):
+        counted = dict(rights)
+        if credited:
+            counted[CREDITED_QUESTION] = 1
+        objectives = objective_results(counted)
+        result[f"pass{suffix}"] = int(all(objectives))
+        result[f"objectives_passed{suffix}"] = sum(objectives)
+        result[f"total_right{suffix}"] = sum(
+            counted.get(p, 0) for p in range(1, QUESTIONS + 1)
+        )
+        for k, passed in enumerate(objectives, 1):
+            result[f"lo{k}{suffix}"] = passed
+    return result
+@
+
+The rule is checked on three invented answer sheets: one right
+everywhere but question~20 and its neighbour~21, which fails
+objective~7 as graded and passes it with question~20 credited; one
+with exactly two right on every objective, the narrowest pass; and one
+that misses a single objective.
+
+<<test functions>>=
+def sheet(wrong=()):
+  """Return a 21-question answer sheet, right except at `wrong`."""
+  return {p: int(p not in wrong) for p in range(1, 22)}
+
+
+def test_question_20_decides_objective_7():
+  outcome = exam_outcomes(sheet(wrong=(20, 21)))
+  assert outcome["lo7"] == 0 and outcome["pass"] == 0
+  assert outcome["lo7_q20"] == 1 and outcome["pass_q20"] == 1
+  assert outcome["total_right"] == 19
+  assert outcome["total_right_q20"] == 20
+
+
+def test_two_of_three_on_every_objective_passes():
+  outcome = exam_outcomes(sheet(wrong=range(3, 22, 3)))
+  assert outcome["pass"] == 1
+  assert outcome["objectives_passed"] == 7
+  assert outcome["total_right"] == 14
+
+
+def test_one_objective_missed_fails():
+  outcome = exam_outcomes(sheet(wrong=(4, 5)))
+  assert outcome["pass"] == 0 and outcome["lo2"] == 0
+  assert outcome["objectives_passed"] == 6
+@
+
+\subsection{Prior experience}
+
+The background quiz's closed items come back as the text of the chosen
+option.
+The text is matched case-insensitively on a distinctive part, since
+the report may wrap it in markup; an answer that matches nothing
+becomes missing rather than a guess.
+
+<<constants>>=
+NEVER_PROGRAMMED = "have not programmed before"
+CONFIDENCE_LEVELS = ["not at all confident", "slightly confident",
+                     "moderately confident", "quite confident",
+                     "very confident"]
+<<functions>>=
+def prior_experience(row):
+    """Return {programmed_before, confidence} from a background row."""
+    learned = (row.get("how_learned") or "").lower()
+    confidence = (row.get("confidence") or "").lower()
+    return {
+        "programmed_before": (None if not learned.strip()
+                              else int(NEVER_PROGRAMMED not in learned)),
+        "confidence": next(
+            (level for level, text in enumerate(CONFIDENCE_LEVELS, 1)
+             if text in confidence),
+            None,
+        ),
+    }
+@
+
+<<test functions>>=
+def test_prior_experience_from_the_option_texts():
+  novice = prior_experience({
+    "how_learned": "<p>I have not programmed before this course</p>",
+    "confidence": "<p>Not at all confident</p>"})
+  assert novice == {"programmed_before": 0, "confidence": 1}
+  taught = prior_experience({"how_learned": "Self-taught",
+                             "confidence": "Quite confident"})
+  assert taught == {"programmed_before": 1, "confidence": 4}
+  assert prior_experience({}) == {"programmed_before": None,
+                                  "confidence": None}
+@
+
+\subsection{Approach to learning}
+
+The scores are the sibling's, computed by its [[rspq_scores]]: the
+deep approach is the sum of the deep-motive and deep-strategy items,
+the surface approach that of the surface ones.
+Calling it rather than re-implementing it keeps the two studies'
+scales identical.
+A student with an item left out gets no scores.
+
+<<constants>>=
+RSPQ_SCALES = {"deep": "DA", "surface": "SA", "deep_motive": "DM",
+               "deep_strategy": "DS", "surface_motive": "SM",
+               "surface_strategy": "SS"}
+<<functions>>=
+def approach_scores(row):
+    """Return the R-SPQ-2F scale scores of one rspq row, or all None."""
+    if any(not str(row.get(f"item{i}", "")).strip()
+           for i in range(1, 21)):
+        return {name: None for name in RSPQ_SCALES}
+    scores = sibling("analyze_episodes").rspq_scores(row)
+    return {name: scores[key] for name, key in RSPQ_SCALES.items()}
+@
+
+The test pins the scales to the sibling's own function, on random
+answers, and adds one hand-checkable case: answering 5 to the deep
+items and 1 to the surface ones gives the extremes of both scales.
+The second case guards against a mapping of names to keys that is
+wrong in the same way on both sides of the first.
+
+<<test functions>>=
+def test_approach_scores_match_the_sibling():
+  rspq_scores = sibling("analyze_episodes").rspq_scores
+  generator = random.Random(1)
+  for _ in range(20):
+    row = {f"item{i}": str(generator.randint(1, 5)) for i in range(1, 21)}
+    scores = approach_scores(row)
+    expected = rspq_scores(row)
+    assert scores["deep"] == expected["DA"]
+    assert scores["surface"] == expected["SA"]
+
+
+def test_approach_scores_extremes():
+  deep_items = {1, 2, 5, 6, 9, 10, 13, 14, 17, 18}
+  row = {f"item{i}": 5 if i in deep_items else 1 for i in range(1, 21)}
+  scores = approach_scores(row)
+  assert (scores["deep"], scores["surface"]) == (50, 10)
+  row["item7"] = ""
+  assert approach_scores(row)["deep"] is None
+@
+
+\subsection{Quiz scores}
+
+A scored quiz allows one attempt, so its score is that of the first
+version submitted before the exam, as a share of the quiz's points.
+The mid-course concept score sums the five catch-up quizzes and is
+defined only for students who took all five, so that it measures the
+same thing for everybody who has it.
+
+<<constants>>=
+MID_COURSE_QUIZZES = ["funcvars_after", "conditionals_after",
+                      "types_after", "repetitions_after",
+                      "tracing_after"]
+<<functions>>=
+def parse_time(text):
+    """Return an aware datetime from an ISO time, or None."""
+    if not text:
+        return None
+    return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def before_exam(text):
+    """Return whether the ISO time `text` is before the exam started."""
+    moment = parse_time(text)
+    return moment is not None and moment < EXAM_START
+
+
+def quiz_scores(versions, points):
+    """Return {quiz: (score, points)} for one student's quiz versions.
+
+    `versions` are the student's raw submission rows; `points` maps an
+    instrument to its points possible.
+    """
+    scores = {}
+    for row in sorted(versions, key=lambda r: int(r["version"])):
+        quiz = row["instrument"]
+        if (quiz not in SCORED_QUIZZES or quiz in scores
+                or not before_exam(row["submitted_at"])
+                or row["score"] in ("", None)):
+            continue
+        scores[quiz] = (float(row["score"]), float(points[quiz]))
+    return scores
+
+
+def quiz_variables(scores):
+    """Return the quiz-based predictors from `quiz_scores` output."""
+    share = {quiz: score / total if total else None
+             for quiz, (score, total) in scores.items()}
+    result = {quiz: share.get(quiz) for quiz in SCORED_QUIZZES}
+    if all(quiz in scores for quiz in MID_COURSE_QUIZZES):
+        result["concept_mid"] = (
+            sum(scores[q][0] for q in MID_COURSE_QUIZZES)
+            / sum(scores[q][1] for q in MID_COURSE_QUIZZES)
+        )
+    else:
+        result["concept_mid"] = None
+    if (result["classes_before"] is not None
+            and result["classes_after"] is not None):
+        result["classes_gain"] = (result["classes_after"]
+                                  - result["classes_before"])
+    else:
+        result["classes_gain"] = None
+    return result
+@
+
+<<test helpers>>=
+def version(login, instrument, number, when, grade="", score=""):
+  """Return a raw submission row."""
+  return {"login": login, "instrument": instrument, "version": number,
+          "submitted_at": when, "grade": grade, "score": score}
+
+
+BEFORE = "2026-10-01T10:00:00Z"
+AFTER = "2026-11-27T10:00:00Z"
+@
+
+<<test functions>>=
+def test_concept_mid_needs_all_five_quizzes():
+  points = {q: 4 for q in SCORED_QUIZZES}
+  rows = [version("stu001", q, 1, BEFORE, score=2)
+          for q in MID_COURSE_QUIZZES]
+  result = quiz_variables(quiz_scores(rows, points))
+  assert result["concept_mid"] == pytest.approx(0.5)
+  result = quiz_variables(quiz_scores(rows[:4], points))
+  assert result["concept_mid"] is None
+
+
+def test_a_quiz_taken_after_the_exam_does_not_count():
+  points = {q: 4 for q in SCORED_QUIZZES}
+  rows = [version("stu001", "files_after", 1, AFTER, score=4),
+          version("stu001", "classes_before", 1, BEFORE, score=1),
+          version("stu001", "classes_after", 1, BEFORE, score=3)]
+  result = quiz_variables(quiz_scores(rows, points))
+  assert result["files_after"] is None
+  assert result["classes_gain"] == pytest.approx(0.5)
+@
+
+\subsection{Labs}
+\label{sec:labs}
+
+What a lab's history says depends on how the lab is graded.
+The probe that settled the first-try measure
+(\cref{sec:predictors}) found three kinds:
+\begin{description}
+\item[Canvas-graded labs] Labs 3 and 6 and the four Excel labs are
+  handed in as files and graded pass or fail in Canvas.
+  Each resubmission is a new version, and each version keeps the grade
+  it had when it was replaced: a version graded fail and then
+  resubmitted keeps its F, and a version resubmitted before anyone
+  graded it keeps no grade.
+\item[FeedbackFruits peer-review labs] Labs 1, 2, 4 and 5 (and lab 0)
+  are FeedbackFruits activities that send Canvas a grade when the
+  student completes them.
+  Their versions are those grade updates, all with the same full
+  score, and their time is when FeedbackFruits sent the grade, after
+  the peer reviews, not when the student handed the lab in: for lab~4,
+  fewer than five students' first version came before the deadline.
+  They show whether a lab was done, nothing about first tries, and
+  nothing about punctuality.
+\end{description}
+The last point is a departure from \cref{sec:predictors}, which
+defined [[labs_on_time]] over labs~1--6 before the timestamps had been
+looked at: [[labs_on_time]] is computed over labs~3 and~6 only,
+where the time is the student's.
+
+One function classifies one student's versions of one lab.
+A lab is done if some version submitted before the exam was eventually
+graded pass (P, or a positive score for a points-graded lab).
+It is accepted at the first try if its first version was graded pass;
+any later versions are then beside the point.
+If the first version carries no grade but a later one does, the
+student resubmitted before the first was graded, which counts as not
+the first try --- the ambiguity is discussed in \cref{sec:predictors}.
+If the only version is ungraded, the lab is pending and the first try
+is unknown.
+
+<<constants>>=
+PASSING_GRADES = {"P", "complete", "pass"}
+FIRST_TRY_LABS = ["lab3", "lab6"]
+<<functions>>=
+def passed_grade(grade):
+    """Return whether a version's grade is a pass."""
+    if grade in PASSING_GRADES:
+        return True
+    try:
+        return float(grade) > 0
+    except (TypeError, ValueError):
+        return False
+
+
+def classify_lab(versions, due_at=None):
+    """Return what one student's versions of one lab show.
+
+    The keys are `submitted`, `submissions` (versions before the exam),
+    `done`, `first_try` (1, 0 or None), `failed_once` and `on_time`
+    (None without a due date or a submission).
+    """
+    versions = sorted(
+        (v for v in versions if before_exam(v["submitted_at"])),
+        key=lambda v: parse_time(v["submitted_at"]),
+    )
+    result = {"submitted": int(bool(versions)),
+              "submissions": len(versions), "done": 0,
+              "first_try": None, "failed_once": 0, "on_time": None}
+    if not versions:
+        return result
+    grades = [v["grade"] for v in versions]
+    result["done"] = int(any(passed_grade(g) for g in grades))
+    result["failed_once"] = int(any(g == "F" for g in grades))
+    if grades[0]:
+        result["first_try"] = int(passed_grade(grades[0]))
+    elif any(grades[1:]):
+        result["first_try"] = 0
+    if due_at:
+        result["on_time"] = int(
+            parse_time(versions[0]["submitted_at"]) <= parse_time(due_at)
+        )
+    return result
+@
+
+The cases are the patterns of the probe, on invented versions: passed
+at once; failed then passed; resubmitted before grading and then
+passed; passed and then resubmitted anyway; pending; and a version
+after the exam, which must not count.
+
+<<test functions>>=
+def lab_versions(*grades, start=1):
+  """Return versions on consecutive days of October with these grades."""
+  return [version("stu001", "lab3", i, f"2026-10-{start + i:02d}T10:00:00Z",
+                  grade=g)
+          for i, g in enumerate(grades, 1)]
+
+
+DUE = "2026-10-03T17:00:00Z"
+
+
+def test_first_version_passed_is_first_try():
+  result = classify_lab(lab_versions("P"), DUE)
+  assert result == {"submitted": 1, "submissions": 1, "done": 1,
+                    "first_try": 1, "failed_once": 0, "on_time": 1}
+  assert classify_lab(lab_versions("P", "P"), DUE)["first_try"] == 1
+
+
+def test_failed_then_passed_needed_fixes():
+  result = classify_lab(lab_versions("F", "P"), DUE)
+  assert (result["first_try"], result["failed_once"], result["done"]) \
+    == (0, 1, 1)
+
+
+def test_resubmitted_before_grading_is_not_first_try():
+  result = classify_lab(lab_versions("", "", "P"), DUE)
+  assert (result["first_try"], result["submissions"], result["on_time"]) \
+    == (0, 3, 1)
+
+
+def test_pending_lab_has_unknown_first_try():
+  result = classify_lab(lab_versions("", start=5), DUE)
+  assert result["first_try"] is None and result["on_time"] == 0
+  assert result["done"] == 0
+
+
+def test_versions_after_the_exam_do_not_count():
+  late = [version("stu001", "lab6", 1, AFTER, grade="P")]
+  assert classify_lab(late, DUE)["done"] == 0
+  assert classify_lab(late, DUE)["submitted"] == 0
+@
+
+The lab variables of one student sum the classifications; the
+classification of each Canvas-graded lab is kept as well, for the
+table that shows what the histories support.
+A share is over the labs the student handed in, so a lab not handed in
+lowers [[labs_done]] but not [[first_try_labs]]: the two measure
+different things, and a student who handed in nothing has no share.
+
+<<functions>>=
+def share(values):
+    """Return the mean of the non-None values, or None if there are none."""
+    values = [v for v in values if v is not None]
+    return sum(values) / len(values) if values else None
+
+
+def lab_variables(versions, due):
+    """Return the lab predictors of one student.
+
+    `versions` are the student's raw submission rows of all labs;
+    `due` maps an instrument to its published due date.
+    """
+    labs = {
+        name: classify_lab(
+            [v for v in versions if v["instrument"] == name],
+            due.get(name),
+        )
+        for name in list(LABS) + list(EXCEL_LABS)
+    }
+    first = [labs[name] for name in FIRST_TRY_LABS]
+    excel = [labs[name] for name in EXCEL_LABS]
+    return {
+        "labs_done": sum(labs[name]["done"] for name in LABS),
+        "excel_done": sum(lab["done"] for lab in excel),
+        "labs_on_time": share(lab["on_time"] for lab in first
+                              if lab["submitted"]),
+        "first_try_labs": share(lab["first_try"] for lab in first),
+        "lab_resubmissions": sum(max(lab["submissions"] - 1, 0)
+                                 for lab in first),
+        "failed_once": int(any(lab["failed_once"] for lab in first)),
+        "excel_first_try": share(lab["first_try"] for lab in excel),
+    } | {f"{name}_done": labs[name]["done"] for name in LABS} | {
+        f"{name}_{key}": labs[name][key]
+        for name in FIRST_TRY_LABS + list(EXCEL_LABS)
+        for key in ("submitted", "first_try", "failed_once")
+    }
+@
+
+<<test functions>>=
+def test_lab_variables_count_and_share():
+  rows = (lab_versions("P")
+          + [dict(v, instrument="lab6") for v in lab_versions("F", "P")]
+          + [version("stu001", "lab1", 1, BEFORE, grade="100")])
+  due = {"lab3": DUE, "lab6": DUE}
+  result = lab_variables(rows, due)
+  assert result["labs_done"] == 3
+  assert result["first_try_labs"] == pytest.approx(0.5)
+  assert result["lab_resubmissions"] == 1
+  assert result["failed_once"] == 1
+  assert result["excel_first_try"] is None
+  assert result["lab1_done"] == 1 and result["lab4_done"] == 0
+@
+
+\subsection{The practice exams}
+\label{sec:practice}
+
+An attempt is identified by the practice exam, Canvas's attempt
+number and the submission time together, because one student's table
+holds two different submissions under the same attempt number.
+An attempt counts as used if at least one question was answered, and
+only attempts submitted before the exam count.
+
+The first practice exam had question~19 replaced on 23 November.
+The table gives the replacement position 19 and the old question no
+position, and leaves the old question's right-or-wrong column empty
+while still giving its points.
+So an attempt is judged by its own questions: if it lacks exactly one
+position and has exactly one unplaced question, that question takes
+the missing position, and it counts as right if it earned the most
+points that question earned in any attempt --- the questions are
+scored all or nothing, so full points are the only right answer.
+An attempt that holds both the old and the new question keeps the new
+one in position 19 and ignores the old.
+
+<<functions>>=
+def practice_attempts(rows, full_points):
+    """Return one student's attempts: {(exam, attempt, submitted): dict}.
+
+    Each attempt has `exam`, `attempt`, `submitted`, `answered` (0/1)
+    and `rights` (position to 0/1).  `full_points` maps a question id to
+    the highest points it earned anywhere.
+    """
+    attempts = {}
+    for row in rows:
+        key = (int(row["exam"]), row["attempt"], row["submitted"])
+        attempt = attempts.setdefault(key, {
+            "exam": key[0], "attempt": key[1], "submitted": key[2],
+            "answered": 0, "rights": {}, "unplaced": []})
+        attempt["answered"] |= int(row["answer_given"] or 0)
+        if row["position"]:
+            attempt["rights"][int(row["position"])] = int(row["right"] or 0)
+        else:
+            attempt["unplaced"].append(row)
+    for attempt in attempts.values():
+        missing = set(range(1, QUESTIONS + 1)) - set(attempt["rights"])
+        unplaced = attempt.pop("unplaced")
+        if len(missing) == 1 and len(unplaced) == 1:
+            row = unplaced[0]
+            earned = float(row["points"] or 0)
+            attempt["rights"][missing.pop()] = int(
+                earned > 0 and earned >= full_points[row["question_id"]]
+            )
+    return {key: attempt for key, attempt in attempts.items()
+            if before_exam(attempt["submitted"])}
+@
+
+<<test helpers>>=
+def practice_rows(login, exam, attempt, when, rights, answered=1,
+                  extra=()):
+  """Return the table rows of one practice attempt.
+
+  `rights` maps position to 0/1; `extra` holds (question id, points)
+  of unplaced questions.
+  """
+  rows = [{"login": login, "exam": exam, "attempt": attempt,
+           "submitted": when, "position": p, "question_id": f"q{exam}-{p}",
+           "answer_given": answered, "points": 10 * r, "right": r}
+          for p, r in rights.items()]
+  rows += [{"login": login, "exam": exam, "attempt": attempt,
+            "submitted": when, "position": "", "question_id": qid,
+            "answer_given": 1, "points": points, "right": ""}
+           for qid, points in extra]
+  return rows
+@
+
+The replaced question is checked both ways: the old question with full
+points is right, with half points wrong, and an attempt with both
+questions keeps the new one.
+
+<<test functions>>=
+def test_old_question_19_takes_its_place():
+  without_19 = {p: 1 for p in range(1, 22) if p != 19}
+  full = {"old19": 100.0}
+  rows = practice_rows("stu001", 1, "1", BEFORE, without_19,
+                       extra=[("old19", 100.0)])
+  (attempt,) = practice_attempts(rows, full).values()
+  assert attempt["rights"][19] == 1
+  rows = practice_rows("stu001", 1, "1", BEFORE, without_19,
+                       extra=[("old19", 50.0)])
+  (attempt,) = practice_attempts(rows, full).values()
+  assert attempt["rights"][19] == 0
+  both = {**without_19, 19: 0}
+  rows = practice_rows("stu001", 1, "1", BEFORE, both,
+                       extra=[("old19", 100.0)])
+  (attempt,) = practice_attempts(rows, full).values()
+  assert attempt["rights"][19] == 0
+
+
+def test_two_submissions_under_one_attempt_number_stay_apart():
+  rows = (practice_rows("stu001", 2, "1", "2026-11-20T10:00:00Z",
+                        {p: 1 for p in range(1, 22)})
+          + practice_rows("stu001", 2, "1", "2026-11-21T10:00:00Z",
+                          {p: 0 for p in range(1, 22)}, answered=0))
+  assert len(practice_attempts(rows, {})) == 2
+@
+
+From the attempts, the practice variables.
+The first attempt at a practice exam is Canvas's attempt number~1, the
+earliest submission under it; if that attempt answered nothing --- the
+student opened the exam and let the time run out --- its score says
+nothing about what they knew, and the first-attempt score is missing.
+The gain compares the best and the first attempt among the used
+attempts of a practice exam tried more than once.
+
+<<constants>>=
+DAY_SECONDS = 24 * 3600
+<<functions>>=
+def practice_variables(attempts):
+    """Return the practice-exam predictors from `practice_attempts`."""
+    used = [a for a in attempts.values() if a["answered"]]
+    by_exam = {}
+    for attempt in sorted(used, key=lambda a: a["submitted"]):
+        by_exam.setdefault(attempt["exam"], []).append(attempt)
+    first, gains = {}, []
+    for exam, tries in by_exam.items():
+        rights = [sum(a["rights"].values()) for a in tries]
+        numbered = [a for a in tries if a["attempt"] == "1"]
+        if numbered:
+            first[exam] = sum(numbered[0]["rights"].values())
+        if len(tries) > 1:
+            gains.append(max(rights) - rights[0])
+    earliest = min((parse_time(a["submitted"]) for a in used),
+                   default=None)
+    return {
+        "practice_tried": int(bool(used)),
+        "practice_attempts": len(used),
+        "ep3_first_right": first.get(3),
+        "practice_passed": int(any(
+            all(objective_results(a["rights"])) for a in used)),
+        "days_first_practice": (
+            (EXAM_START - earliest).total_seconds() / DAY_SECONDS
+            if earliest else None),
+        "practice_first_right": share(first.values()),
+        "practice_gain": share(gains),
+    }
+@
+
+<<test functions>>=
+def test_practice_variables():
+  all_right = {p: 1 for p in range(1, 22)}
+  half = {p: int(p % 2 == 0) for p in range(1, 22)}
+  rows = (practice_rows("stu001", 3, "1", "2026-11-24T12:00:00Z", half)
+          + practice_rows("stu001", 3, "2", "2026-11-25T12:00:00Z",
+                          all_right)
+          + practice_rows("stu001", 1, "1", "2026-11-25T13:00:00Z",
+                          all_right, answered=0)
+          + practice_rows("stu001", 2, "1", AFTER, all_right))
+  result = practice_variables(practice_attempts(rows, {}))
+  assert result["practice_attempts"] == 2
+  assert result["ep3_first_right"] == 10
+  assert result["practice_gain"] == 11
+  assert result["practice_passed"] == 1
+  assert result["days_first_practice"] == pytest.approx(2.0)
+  assert practice_variables({})["practice_tried"] == 0
+@
+
+\subsection{Engagement and attendance}
+
+A FeedbackFruits activity counts as opened if the student's progress
+in it is above zero.
+Attendance enters only if the teacher's list exists, a file of logins,
+one per line; without it the column is absent rather than all zero,
+since zero would claim that nobody attended.
+
+<<functions>>=
+def engagement(fbf_rows, page_view_row):
+    """Return the engagement probes of one student."""
+    opened = {"notes": set(), "video": set()}
+    for row in fbf_rows:
+        if float(row["progress"] or 0) > 0:
+            opened[row["kind"]].add(row["activity"])
+    result = {"notes_opened": len(opened["notes"]) if fbf_rows else None,
+              "videos_opened": len(opened["video"]) if fbf_rows else None}
+    for key in ("page_views", "participations"):
+        value = (page_view_row or {}).get(key)
+        result[key] = int(value) if value not in (None, "") else None
+    return result
+
+
+def attendance(data):
+    """Return the set of regular attenders' logins, or None."""
+    path = os.path.join(data, "attendance.txt")
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as infile:
+        return {line.strip() for line in infile if line.strip()}
+@
+
+\subsection{Assembling the table}
+
+[[derive]] reads the raw files, keeps only the logins in the consent
+set of the latest fetch, and computes one row per consenting student.
+The status says how far each student got towards the exam; the exam
+outcomes are filled in only for students who wrote it, and stay
+missing for the others, who have no result.
+Since rows differ in which columns they have, the header is the union
+of all rows' columns, in the order they first appear.
+The small helper [[first]] picks a student's single row of a raw file
+that has at most one per student; it is local to the loop because it
+reads the loop's [[login]].
+
+<<constants>>=
+STATUSES = ["not registered", "registered, did not write", "failed",
+            "passed"]
+<<functions>>=
+def by_login(rows):
+    """Return {login: [rows]} for rows with a login column."""
+    grouped = {}
+    for row in rows:
+        grouped.setdefault(row["login"], []).append(row)
+    return grouped
+
+
+def read_raw(data, name):
+    """Return the rows of a raw file, or [] if it does not exist."""
+    path = raw_path(data, name)
+    return read_rows(path) if os.path.exists(path) else []
+
+
+def derive(data):
+    """Write analysis.csv: one row per consenting student."""
+    consent = {row["login"] for row in read_raw(data, "consent")}
+    raw = {name: [row for row in read_raw(data, name)
+                  if row.get("login") in consent]
+           for name in RAW_FILES if name not in ("consent", "assignments")}
+    assignments = read_raw(data, "assignments")
+    due = {a["instrument"]: a["due_at"] for a in assignments}
+    points = {a["instrument"]: a["points_possible"] for a in assignments}
+    full_points = {}
+    for row in raw["practice"]:
+        full_points[row["question_id"]] = max(
+            full_points.get(row["question_id"], 0.0),
+            float(row["points"] or 0))
+    grouped = {name: by_login(rows) for name, rows in raw.items()}
+    registered = set(grouped["registered"])
+    regular = attendance(data)
+    rows = []
+    for login in sorted(consent):
+        <<compute one student's row>>
+        rows.append(row)
+    fieldnames = list(dict.fromkeys(key for row in rows for key in row))
+    write_rows(os.path.join(data, "analysis.csv"), rows, fieldnames)
+    print(f"analysis.csv: {len(rows)} students")
+    return rows
+@
+
+<<compute one student's row>>=
+def first(name):
+    return (grouped[name].get(login) or [{}])[0]
+
+versions = grouped["submissions"].get(login, [])
+row = {"login": login}
+row |= prior_experience(first("background"))
+rspq = first("rspq")
+row |= approach_scores(rspq)
+row |= {f"rspq_item{i}": rspq.get(f"item{i}") for i in range(1, 21)}
+row |= quiz_variables(quiz_scores(versions, points))
+row |= lab_variables(versions, due)
+row |= practice_variables(practice_attempts(
+    grouped["practice"].get(login, []), full_points))
+row |= engagement(grouped["fbf"].get(login, []), first("pageviews"))
+if regular is not None:
+    row["regular"] = int(login in regular)
+exam = first("exam")
+if exam:
+    rights = {p: int(exam[f"q{p}"]) for p in range(1, QUESTIONS + 1)}
+    row |= exam_outcomes(rights)
+    row["used_hour"] = int(exam["used_hour"])
+    row["status"] = STATUSES[2 + row["pass"]]
+    row["status_q20"] = STATUSES[2 + row["pass_q20"]]
+else:
+    row["status"] = row["status_q20"] = STATUSES[
+        int(login in registered)]
+@
+
+The consent tests write raw files for three invented students, two of
+whom consented, derive the table, then withdraw one consent and derive
+again from the very same raw files: the withdrawn student must be gone
+although their rows are still in every raw file.
+
+<<test helpers>>=
+def write_raw(data, name, rows):
+  """Write a raw file with the fields of RAW_FILES."""
+  os.makedirs(os.path.join(data, "raw"), exist_ok=True)
+  write_rows(raw_path(data, name), rows, RAW_FILES[name])
+
+
+def synthetic_raw(data, logins, consenting):
+  """Write raw files where `logins` all have data, `consenting` consent."""
+  write_raw(data, "consent", [{"login": s} for s in consenting])
+  write_raw(data, "background", [{"login": s, "how_learned": "Both",
+                                  "confidence": "Quite confident"}
+                                 for s in logins])
+  write_raw(data, "registered", [{"login": s} for s in logins])
+  write_raw(data, "exam", [{"login": s, "used_hour": 0}
+                           | {f"q{p}": 1 for p in range(1, 22)}
+                           for s in logins])
+  write_raw(data, "assignments", [])
+@
+
+<<test functions>>=
+def test_a_non_consenter_is_dropped(tmp_path):
+  synthetic_raw(tmp_path, ["stu001", "stu002", "stu003"],
+                ["stu001", "stu002"])
+  derive(tmp_path)
+  logins = [r["login"] for r in read_rows(tmp_path / "analysis.csv")]
+  assert logins == ["stu001", "stu002"]
+
+
+def test_a_withdrawn_consent_disappears_on_rerun(tmp_path):
+  synthetic_raw(tmp_path, ["stu001", "stu002"], ["stu001", "stu002"])
+  derive(tmp_path)
+  write_raw(tmp_path, "consent", [{"login": "stu001"}])
+  derive(tmp_path)
+  text = (tmp_path / "analysis.csv").read_text()
+  assert "stu001" in text and "stu002" not in text
+@
+
+
 \end{document}

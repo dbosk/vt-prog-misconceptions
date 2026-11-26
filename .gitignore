@@ -34,3 +34,15 @@ quiz-*.json
 noweb_lexer.py
 analyze_diagnostics.py
 diagnostics-results.csv
+
+# tangled from exam-patterns.nw, and its Python environment
+exam_patterns.py
+test_exam_patterns.py
+exam-patterns.tex
+exam-patterns.pdf
+.venv/
+__pycache__/
+.pytest_cache/
+# per-student data belong in ../exam-patterns-data, never here
+exam-patterns-data/
+analysis.csv

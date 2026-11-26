@@ -77,12 +77,43 @@ slides.pdf: slides.tex ${SRC} ${DEPENDS}
 # PDF shows "?? PythonTeX ??".
 article.pdf slides.pdf: latexmkrc
 
+# The exam-patterns analysis (exam-patterns.nw): who passed the computer
+# exam.  Its per-student data live outside the repository, in
+# ../exam-patterns-data (or $EXAM_PATTERNS_DATA); it reuses the sibling
+# debugging study's tangled modules, made in ../vt-debug.
+VENV=		.venv
+VT_DEBUG?=	../vt-debug
+SIBLING=	$(addprefix ${VT_DEBUG}/,analyze_quiz.py analyze_rspq.py \
+		analyze_episodes.py quiz-background.json rspq-start.json)
+${VENV}/bin/python:
+	python3 -m venv ${VENV}
+	${VENV}/bin/pip install -q numpy scipy pandas statsmodels pytest \
+		canvaslms==6.28
+${SIBLING}:
+	${MAKE} -C ${VT_DEBUG} $(notdir $@)
+exam_patterns.py: exam-patterns.nw
+	${NOTANGLE.py}
+test_exam_patterns.py: exam-patterns.nw
+	${NOTANGLE}
+exam-patterns.pdf: exam-patterns.nw
+	${NOWEAVE.pdf}
+
+.PHONY: test-exam-patterns exam-patterns
+test-exam-patterns: exam_patterns.py test_exam_patterns.py \
+		${VENV}/bin/python ${SIBLING}
+	VT_DEBUG=${VT_DEBUG} ${VENV}/bin/python -m pytest -q \
+		-p no:cacheprovider test_exam_patterns.py
+# Needs canvaslms credentials; reads Canvas, never writes to it.
+exam-patterns: exam_patterns.py ${VENV}/bin/python ${SIBLING}
+	VT_DEBUG=${VT_DEBUG} ${VENV}/bin/python exam_patterns.py all
+
 .PHONY: clean
 clean:
 	latexmk -C
 	${RM} article.bbl article.run.xml
 	${RM} diagnostics.tex cohort-*.tex noweb_lexer.py
 	${RM} ${QUIZZES} analyze_diagnostics.py
+	${RM} exam_patterns.py test_exam_patterns.py exam-patterns.tex
 
 INCLUDE_MAKEFILES?=./makefiles
 include ${INCLUDE_MAKEFILES}/noweb.mk
