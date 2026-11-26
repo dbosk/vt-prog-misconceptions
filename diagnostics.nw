@@ -2773,9 +2773,10 @@ distractor encodes a catalogued misconception, so the table shows
 students err.
 Only consenting students' rows enter any of it: every quiz's report
 is filtered by the consent collected in the course-level start quiz
-(\cref{app:diagnostics-ethics}), and the student column carries the
-login ID rather than the name --- both arrangements have their own
-subsections below.
+(\cref{app:diagnostics-ethics}) or, in a cohort that never ran that
+quiz, in the sibling debugging study's background quiz, and the
+student column carries the login ID rather than the name --- both
+arrangements have their own subsections below.
 % TODO(#29): add learnlog instrumentation (the vt-debug episodes.nw
 % pattern).
 
@@ -2786,7 +2787,9 @@ The quizzes are defined in the quiz-*.json files tangled from the same
 literate source as this program (the appendix of the paper); those
 files are also this program's answer key.  The results come straight
 from Canvas via canvaslms.  Only rows of students who answered yes to
-the consent question of the course-level start quiz are extracted.
+the consent question are extracted: that of the course-level start
+quiz, or, where that quiz never ran, that of the debugging study's
+background quiz, read with that study's analyze_quiz module.
 
 Run --self-test to check the pure functions against the quiz files
 without touching Canvas.
@@ -3114,10 +3117,10 @@ The program reads the consent question from the tangled quiz files,
 like the answer key, so the filter cannot drift from the instrument
 any more than the key can.
 When the course-start report is missing, or carries no consent
-column, there is nothing to filter by; the program then says so and
-keeps every row rather than guessing silently in either direction ---
-a state that only a dry run should ever see, since the start quiz
-runs before any quiz whose rows would need filtering.
+column, the program turns to a second source, described at the end of
+this subsection; and when that fails too, it stops rather than keep
+every row, since a research extraction that cannot tell who consented
+must not extract anyone.
 
 <<the consent filter>>=
 def load_consent(pattern="quiz-*.json"):
@@ -3188,6 +3191,49 @@ def filter_consent(rows, students):
     if students is None:
         return rows
     return [row for row in rows if student_of(row) in students]
+@
+
+The second source exists because the first cohort never ran the
+course-level start quiz (\cref{app:prgi26}).
+Its students answered the same consent item, in the same words, at the
+top of the parallel debugging study's background quiz, a New Quiz.
+That study's analysis module, [[analyze_quiz]] in the sibling
+repository [[vt-debug]], already fetches that quiz's report, attaches
+the login IDs from the same course roster, and returns the consent set
+keyed by login ID, just as [[student_of]] keys the rows here; so the
+program imports it rather than reading New Quiz reports a second way.
+The sibling repository is found next to this one unless the
+environment variable [[VT_DEBUG]] says otherwise; its tangled
+[[analyze_quiz.py]] and [[quiz-background.json]] must exist, which
+[[make]] in that repository ensures.
+The import is local to the function, so the self-test and the
+planned deployment, which never need it, do not depend on the sibling
+being there.
+
+<<the consent filter>>=
+SIBLING_CONSENT_QUIZ = "Diagnostic quiz: your programming background"
+
+
+def sibling_module():
+    """Import and return the debugging study's analyze_quiz module."""
+    directory = os.environ.get("VT_DEBUG") or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "vt-debug"
+    )
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
+    import analyze_quiz
+
+    return analyze_quiz
+
+
+def sibling_consent():
+    """Return the consent set of the debugging study's background quiz."""
+    analyze_quiz = sibling_module()
+    return analyze_quiz.consenting(
+        analyze_quiz.fetch_report(
+            SIBLING_CONSENT_QUIZ, analyze_quiz.titles_of("background")
+        )
+    )
 @
 
 A student's cell in the report holds the chosen answer's text.
@@ -3393,9 +3439,40 @@ else:
         print("FAIL: a report without the consent column must be None")
 @
 
+The second consent source is checked the same way, but across the two
+programs, since the join between them is what can break: a stand-in
+background report, shaped as the sibling's [[read_report]] returns it,
+gives its consent set through the sibling's own [[consenting]], and a
+diagnostic report filtered by that set must lose the student who
+answered no and keep the one who answered yes.
+A missing sibling is a failure here, because the first cohort cannot be
+extracted without it.
+
+<<check identity and consent on stand-ins>>=
+try:
+    analyze_quiz = sibling_module()
+except ImportError as error:
+    failures += 1
+    print(f"FAIL: the sibling consent source cannot be imported: {error}")
+else:
+    background = [
+        {analyze_quiz.STUDENT: "Ann", analyze_quiz.LOGIN_COLUMN: "ann@kth.se",
+         analyze_quiz.CONSENT: "True"},
+        {analyze_quiz.STUDENT: "Bo", analyze_quiz.LOGIN_COLUMN: "bo@kth.se",
+         analyze_quiz.CONSENT: "False"},
+    ]
+    report = [{STUDENT: "Ann", LOGIN_COLUMN: "ann@kth.se", "1: Q": "x"},
+              {STUDENT: "Bo", LOGIN_COLUMN: "bo@kth.se", "1: Q": "y"}]
+    kept = filter_consent(report, analyze_quiz.consenting(background))
+    if [student_of(row) for row in kept] != ["ann@kth.se"]:
+        failures += 1
+        print("FAIL: the sibling consent set does not drop the student"
+              " who answered no")
+@
+
 The main function ties the pieces together: load the key, fetch every
 quiz's report, derive the consenting students from the course-start
-report, accumulate the tidy rows of those students only, write them to
+report or, failing that, from the sibling's background quiz, accumulate the tidy rows of those students only, write them to
 the output CSV and print the summaries.
 Quizzes without responses yet are reported and skipped, so the program
 can run mid-course; the reports are all fetched before any is tidied,
@@ -3430,7 +3507,11 @@ def main():
     consent_title, consent_text = load_consent()
     students = consenting(reports.get(consent_title), consent_text)
     if students is None:
-        print("note: no consent answers to filter by; keeping every row")
+        print(f"note: no consent answers in {consent_title!r};"
+              f" reading them from {SIBLING_CONSENT_QUIZ!r}")
+        students = sibling_consent()
+    if students is None:
+        sys.exit("no consent answers in either source; extracting nothing")
     rows = []
     for quiz_title, report in reports.items():
         rows.extend(tidy_rows(quiz_title, key[quiz_title],
