@@ -528,13 +528,24 @@ schools and people, stay in Canvas.
 The sibling's functions print warnings, and one of them names students
 who share a name; everything they print goes to a log in the data
 directory, not to the terminal.
+A row that the sibling could not give a login ID --- in the first run,
+fewer than five consenting students who are no longer on the course's
+roster ---
+falls back to a key made of the course and the student's name.
+Such a key joins nothing else, since every other instrument is keyed
+by login ID, and it would put a name into the data; so those students
+are left out of the consent set, and only their number is kept.
 
 <<constants>>=
 BACKGROUND_ITEMS = {"how_learned": "How you learned",
                     "confidence": "Confidence"}
 <<functions>>=
 def fetch_consent_and_background(log):
-    """Return (consent set, background rows of consenting students)."""
+    """Return (consent set, background rows, consenters without login).
+
+    The consent set holds login IDs only; consenting rows the roster
+    could not match are counted, not kept.
+    """
     analyze_quiz = sibling("analyze_quiz")
     with contextlib.redirect_stdout(log):
         rows = analyze_quiz.fetch_report(
@@ -544,6 +555,10 @@ def fetch_consent_and_background(log):
     consent = analyze_quiz.consenting(rows)
     if consent is None:
         sys.exit("the background report has no consent column")
+    logins = {analyze_quiz.student_of(row) for row in rows
+              if row.get(analyze_quiz.LOGIN_COLUMN)}
+    unmatched = len(consent - logins)
+    consent &= logins
     background = []
     for row in rows:
         login = analyze_quiz.student_of(row)
@@ -554,7 +569,7 @@ def fetch_consent_and_background(log):
             column = analyze_quiz.column_for(title, row.keys())
             record[key] = row.get(column, "") if column else ""
         background.append(record)
-    return consent, background
+    return consent, background, unmatched
 @
 
 \subsection{The approach-to-learning questionnaire}
@@ -859,7 +874,7 @@ def fetch(data):
     """Fetch every instrument into the raw files of `data`."""
     canvas, host, token = connect()
     with open(os.path.join(data, "fetch.log"), "w") as log:
-        consent, background = fetch_consent_and_background(log)
+        consent, background, unmatched = fetch_consent_and_background(log)
         rspq = fetch_rspq(consent, log)
     roster = fetch_roster(canvas, COURSE_ID)
     exam_roster = fetch_roster(canvas, EXAM_COURSE_ID)
@@ -883,6 +898,7 @@ def fetch(data):
         write_rows(raw_path(data, name), rows[name], fieldnames)
         print(f"{name}: {len(rows[name])} rows")
     counts["enrolled"] = len(roster)
+    counts["consented_not_enrolled"] = unmatched
     with open(os.path.join(data, "raw", "exam-check.json"), "w") as out:
         json.dump(counts, out)
     print(f"exam, all students: {counts}")
@@ -1739,6 +1755,17 @@ such row or column remains, since each new hidden cell can leave
 another line with one.
 If a line has no other cell to hide, its total must go, and the mask
 says so.
+A hidden cell prints as \enquote{$<5$} only if it holds one to four;
+a larger cell hidden to protect another prints as \enquote{---}, since
+\enquote{$<5$} would be false.
+
+The same reasoning applies to a count printed beside a known total
+outside a table: \enquote{99 of the 100 students}, in an invented
+cohort, gives away that one student lacks the instrument, and a table
+that then shows the 99's outcomes beside the outcomes of all 100
+gives away that student's.
+So such a count passes through [[count_of]], which prints it as
+\enquote{$>t-5$} when the total $t$ minus the count is one to four.
 
 <<constants>>=
 SMALL_COUNTS = range(1, 5)
@@ -1751,6 +1778,25 @@ def count_text(n, tex=True):
     if n in SMALL_COUNTS:
         return "$<5$" if tex else "<5"
     return str(n)
+
+
+def count_of(n, total, tex=True):
+    """Return a count of a known total, hiding a small count or rest."""
+    if n is None or (isinstance(n, float) and math.isnan(n)):
+        return "---"
+    n, total = int(n), int(total)
+    if n not in SMALL_COUNTS and total - n in SMALL_COUNTS:
+        return f"$>{total - 5}$" if tex else f">{total - 5}"
+    return count_text(n, tex)
+
+
+def cell_text(n, hidden, tex=True):
+    """Return a table cell: '<5' or '---' if hidden, else the count."""
+    if not hidden:
+        return count_text(n, tex)
+    if n in SMALL_COUNTS:
+        return "$<5$" if tex else "<5"
+    return "---"
 
 
 def suppression_mask(table, row_totals=True, column_totals=True):
@@ -1797,6 +1843,33 @@ def test_count_text_never_prints_one_to_four():
     text = count_text(n)
     assert text not in {"1", "2", "3", "4"}
     assert (text == "$<5$") == (1 <= n <= 4)
+
+
+def test_group_counts_do_not_tell_where_the_missing_are():
+  failed = pd.DataFrame({"x": [1.0] * 9 + [None]})
+  passed = pd.DataFrame({"x": [1.0] * 8})
+  assert group_counts([failed, passed], "x") == ["$>5$", "$>3$"]
+  passed = pd.DataFrame({"x": [1.0] * 8 + [None] * 5})
+  failed = pd.DataFrame({"x": [1.0] * 10})
+  assert group_counts([failed, passed], "x") == ["10", "8"]
+
+
+def test_a_large_hidden_cell_is_not_called_small():
+  assert cell_text(3, True) == "$<5$"
+  assert cell_text(40, True) == "---"
+  assert cell_text(40, False) == "40"
+
+
+def test_count_of_hides_a_small_rest():
+  for total in range(5, 60):
+    for n in range(total + 1):
+      text = count_of(n, total)
+      if 1 <= n <= 4:
+        assert text == "$<5$"
+      elif 1 <= total - n <= 4:
+        assert text == f"$>{total - 5}$"
+      else:
+        assert text == str(n)
 
 
 def test_suppression_leaves_no_line_with_one_hidden_cell():
@@ -1915,7 +1988,7 @@ def flow_table(df, check, out):
     hidden, totals = suppression_mask(table, column_totals=False)
     rows = []
     for k, (suffix, label) in enumerate(VERSIONS.items()):
-        cells = ["$<5$" if hidden[k][j] else count_text(n)
+        cells = [cell_text(n, hidden[k][j])
                  for j, n in enumerate(table[k])]
         total = "---" if ("row", k) in totals else len(df)
         rows.append([label] + cells + [total])
@@ -1927,7 +2000,8 @@ def flow_table(df, check, out):
         f" student in the exam's Canvas room.  Of all"
         f" {check.get('enrolled', '?')} students enrolled in the course,"
         f" the columns count those who consented to research (the last"
-        f" column).  For comparison, all students who wrote:"
+        f" column; {check.get('consented_not_enrolled', 0)} more consented"
+        f" but are no longer enrolled and are left out).  For comparison, all students who wrote:"
         f" {check['wrote']} wrote, {check['passed']} passed as graded,"
         f" {check['passed_q20']} with question~20 credited.",
         "tab:patterns-flow",
@@ -1955,7 +2029,7 @@ INSTRUMENTS = [
     ("Files, before", "files_before"),
     ("Files, after", "files_after"),
     ("End-of-course concept quiz", "concepts_end"),
-    ("Lab 3 or 6 handed in", "first_try_labs"),
+    ("Lab 3 or 6 graded (first try known)", "first_try_labs"),
     ("A practice exam used", "practice_tried"),
     ("Practice exam 3, first attempt", "ep3_first_right"),
     ("FeedbackFruits progress", "notes_opened"),
@@ -1987,7 +2061,8 @@ def instrument_table(df, out):
         f" (of {int(df['pass'].notna().sum())}).",
         "tab:patterns-instruments",
         ["Instrument", "Consenting", "Wrote the exam"],
-        [[label, count_text(n), count_text(w)] for label, n, w in counts],
+        [[label, count_of(n, len(df)), count_of(w, df["pass"].notna().sum())]
+         for label, n, w in counts],
         columns="lrr",
     )
     return counts
@@ -2019,7 +2094,7 @@ def lab_history_table(df, out):
         ])
     hidden, totals = suppression_mask(table, column_totals=False)
     rows = [[name.replace("lab", "Lab ").replace("excel", "Excel lab ")]
-            + ["$<5$" if hidden[i][j] else count_text(n)
+            + [cell_text(n, hidden[i][j])
                for j, n in enumerate(table[i])]
             + ["---" if ("row", i) in totals else len(df)]
             for i, name in enumerate(labs)]
@@ -2050,6 +2125,11 @@ A group statistic is printed only for a group of at least five
 students; a share only when both the students with and without the
 value number at least five, since the group size and the share would
 otherwise give a small count back.
+The number of students with the predictor in each group is printed
+exactly only when no group lacks one to four students: if one does,
+both are printed as ranges, since an exact count in one group and a
+known total would say in which group the few without it are, and so
+their outcome.
 
 <<constants>>=
 MIN_GROUP = 5
@@ -2072,6 +2152,19 @@ def describe_binary(values):
     return f"{100 * ones / len(values):.0f}\\,\\%"
 
 
+def group_counts(groups, name):
+    """Return the per-group counts of students with a predictor.
+
+    If some group lacks one to four students, every group's count is
+    printed as a range, so that the counts do not tell in which group
+    the students without the predictor are.
+    """
+    have = [int(g[name].notna().sum()) for g in groups]
+    if any(len(g) - n in SMALL_COUNTS for g, n in zip(groups, have)):
+        return [f"$>{len(g) - 5}$" for g in groups]
+    return [count_text(n) for n in have]
+
+
 def descriptive_table(df, suffix, out):
     """Write descriptives<suffix>.tex for the students who wrote."""
     wrote = df[df[f"pass{suffix}"].notna()]
@@ -2083,8 +2176,7 @@ def descriptive_table(df, suffix, out):
         binary = is_binary(df[name])
         cells = [describe_binary(g[name]) if binary else describe(g[name])
                  for g in groups]
-        rows.append([tex_escape(name)]
-                    + [count_text(g[name].notna().sum()) for g in groups]
+        rows.append([tex_escape(name)] + group_counts(groups, name)
                     + cells)
     write_table(
         os.path.join(out, f"descriptives{suffix or '_graded'}.tex"),
@@ -2279,6 +2371,7 @@ def bivariate(df, suffix):
                      ].dropna()
         results[name] = {
             "hypothesis": hypothesis, "sign": sign, "n": len(rows),
+            "wrote": len(wrote),
             "pass": association(rows[name], rows[f"pass{suffix}"],
                                 "pass", rng),
             "total": association(rows[name],
@@ -2314,7 +2407,8 @@ def bivariate_table(results, df, suffix, out):
     """Write bivariate<suffix>.tex from `bivariate` results."""
     rows = []
     for name, r in results.items():
-        cells = [tex_escape(name), r["hypothesis"], count_text(r["n"])]
+        cells = [tex_escape(name), r["hypothesis"],
+                 count_of(r["n"], r["wrote"])]
         for kind in ("pass", "total"):
             effect, low, high, p = r[kind]
             cells += [f"{number(effect)} [{number(low)}, {number(high)}]",
@@ -2404,6 +2498,7 @@ def fit_model(df, predictors, suffix):
     logit, note = fit_logit(data[f"pass{suffix}"], x)
     ols = sm.OLS(data[f"total_right{suffix}"], x).fit(cov_type="HC3")
     return {"n": len(data), "events": int(data[f"pass{suffix}"].sum()),
+            "wrote": int(df[f"pass{suffix}"].notna().sum()),
             "logit": logit, "note": note, "ols": ols}
 @
 
@@ -2466,8 +2561,8 @@ def model_table(df, out):
                       if fit["logit"] is not None else "---")
             note = f"; logistic: {fit['note']}" if fit["note"] else ""
             rows.append([f"\\multicolumn{{5}}{{l}}{{Model {model},"
-                         f" {label}: $n={fit['n']}$, passed"
-                         f" {count_text(fit['events'])}, pseudo-$R^2$"
+                         f" {label}: $n$ {count_of(fit['n'], fit['wrote'])},"
+                         f" pseudo-$R^2$"
                          f" {pseudo}, $R^2$ {number(fit['ols'].rsquared)}"
                          f"{tex_escape(note)}}}"])
             rows += model_rows(fit, predictors)
@@ -2477,7 +2572,10 @@ def model_table(df, out):
     write_table(
         os.path.join(out, "models.tex"),
         "The fixed models, on complete cases among the consenting"
-        " students who wrote the exam.  Model A: prior experience and"
+        " students who wrote the exam ($n$; the number who passed is in"
+        " the flow table and is not repeated, since the two together"
+        " would give the outcomes of the few left out).  Model A: prior"
+        " experience and"
         " approach to learning; Model B: A plus the mid-course concept"
         " score, punctuality and first tries on labs 3 and 6; the"
         " preparation model: practice-exam attempts and the first attempt"
@@ -2711,8 +2809,9 @@ def reliability_table(df, out):
     write_table(
         os.path.join(out, "reliability.tex"),
         f"Internal consistency (Cronbach's alpha) of the R-SPQ-2F scales"
-        f" at the start of the course, among the {len(answered)}"
-        f" consenting students who answered every item.",
+        f" at the start of the course, among the"
+        f" {count_of(len(answered), len(df))} consenting students who"
+        f" answered every item.",
         "tab:patterns-reliability",
         ["Scale", "Items", "Alpha"],
         [[tex_escape(s), len(SCALE_ITEMS[s]), number(a)]
@@ -2748,9 +2847,9 @@ def missing_table(df, out):
                  if not math.isnan(effect) else float("nan"))
             result[(label, suffix)] = (int(have.sum()),
                                        int(len(have) - have.sum()),
-                                       effect, p)
-            rows.append([label, version, count_text(have.sum()),
-                         count_text(len(have) - have.sum()),
+                                       effect, p, len(have))
+            rows.append([label, version, count_of(have.sum(), len(have)),
+                         count_of(len(have) - have.sum(), len(have)),
                          number(effect), p_text(p)])
     write_table(
         os.path.join(out, "missing.tex"),
@@ -2840,18 +2939,19 @@ def summary(df, check, flow, instruments, labs, results, fits, within,
         hidden, totals = suppression_mask([flow[suffix]],
                                           column_totals=False)
         cells = ", ".join(
-            f"{s}: {'<5' if hidden[0][j] else count_text(n, tex=False)}"
+            f"{s}: {cell_text(n, hidden[0][j], tex=False)}"
             for j, (s, n) in enumerate(zip(STATUSES, flow[suffix])))
         lines.append(f"- {label}: {cells}")
     lines += ["", "## Instruments (consenting / of those, wrote)", ""]
-    lines += [f"- {label}: {count_text(n, False)} /"
-              f" {count_text(w, False)}" for label, n, w in instruments]
+    wrote = int(df["pass"].notna().sum())
+    lines += [f"- {label}: {count_of(n, len(df), False)} /"
+              f" {count_of(w, wrote, False)}" for label, n, w in instruments]
     lines += ["", "## Lab histories (accepted, failed, resubmitted,"
               " pending, not handed in)", ""]
     for name, counts in labs.items():
         hidden, _ = suppression_mask([counts], column_totals=False)
         lines.append(f"- {name}: " + ", ".join(
-            "<5" if hidden[0][j] else count_text(n, False)
+            cell_text(n, hidden[0][j], False)
             for j, n in enumerate(counts)))
     lines += ["", "## Bivariate, by hypothesis", "",
               "Effect [95% CI]; pass: rank-biserial or risk difference;"
@@ -2863,7 +2963,8 @@ def summary(df, check, flow, instruments, labs, results, fits, within,
         if c is None:
             continue
         lines.append(
-            f"- {g['hypothesis']} {name} (n={g['n']}): pass"
+            f"- {g['hypothesis']} {name}"
+            f" (n={count_of(g['n'], g['wrote'], False)}): pass"
             f" {effect_text(g['pass'])} / Q20 {effect_text(c['pass'])}"
             f" -> {holds(g['pass'], c['pass'], g['sign'])}; right"
             f" {effect_text(g['total'])} / Q20 {effect_text(c['total'])}"
@@ -2881,8 +2982,8 @@ def summary(df, check, flow, instruments, labs, results, fits, within,
                 terms.append(f"{name} b {fit['ols'].params[name]:.2f}"
                              f" [{low:.2f}, {high:.2f}]")
         note = f" ({fit['note']})" if fit["note"] else ""
-        lines.append(f"- {model}, {VERSIONS[suffix]}: n={fit['n']},"
-                     f" passed {count_text(fit['events'], False)}{note}; "
+        lines.append(f"- {model}, {VERSIONS[suffix]}:"
+                     f" n={count_of(fit['n'], fit['wrote'], False)}{note}; "
                      + "; ".join(terms))
     lines += ["", "## Within students", ""]
     for (kind, suffix), (beta, low, high, p, students, n) in within.items():
@@ -2890,15 +2991,17 @@ def summary(df, check, flow, instruments, labs, results, fits, within,
                      f" {effect_text((beta, low, high))}, p {p:.3g},"
                      f" {students} students, {n} rows")
     lines += ["", "## R-SPQ-2F reliability", ""]
-    lines += [f"- {scale}: alpha {a:.2f} (n={n})"
+    lines += [f"- {scale}: alpha {a:.2f}"
+              f" (n={count_of(n, len(df), False)})"
               for scale, (a, n) in alpha.items()]
     lines += ["", "## Missing data (pass rate with minus without)", ""]
-    for (label, suffix), (with_, without, effect, p) in missing.items():
+    for (label, suffix), (with_, without, effect, p, total) in \
+            missing.items():
         effect = "n/a" if math.isnan(effect) else f"{effect:.2f}"
         p = "n/a" if math.isnan(p) else f"{p:.3f}"
         lines.append(f"- {label}, {VERSIONS[suffix]}:"
-                     f" {count_text(with_, False)} with,"
-                     f" {count_text(without, False)} without,"
+                     f" {count_of(with_, total, False)} with,"
+                     f" {count_of(without, total, False)} without,"
                      f" difference {effect}, p {p}")
     return "\n".join(lines) + "\n"
 @
