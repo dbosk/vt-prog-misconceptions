@@ -2181,7 +2181,11 @@ def test_count_text_never_prints_one_to_four():
 def test_group_counts_do_not_tell_where_the_missing_are():
   failed = pd.DataFrame({"x": [1.0] * 9 + [None]})
   passed = pd.DataFrame({"x": [1.0] * 8})
-  assert group_counts([failed, passed], "x") == ["$>5$", "$>3$"]
+  assert group_counts([failed, passed], "x") == ["5--9", "5--8"]
+  passed = pd.DataFrame({"x": [1.0] * 30 + [None] * 9})
+  failed = pd.DataFrame({"x": [1.0] * 9 + [None]})
+  counts = group_counts([failed, passed], "x")
+  assert counts == ["5--9", "30--34"]
   passed = pd.DataFrame({"x": [1.0] * 8 + [None] * 5})
   failed = pd.DataFrame({"x": [1.0] * 10})
   assert group_counts([failed, passed], "x") == ["10", "8"]
@@ -2523,6 +2527,13 @@ def bucket(n, total):
     return str(low) if low == high else f"{low}--{high}"
 
 
+def small_rest(n, total, w, wrote):
+    """Return whether students without an instrument number 1--4 among
+    all `total`, among the `wrote` writers, or among the others."""
+    rests = (total - n, wrote - w, (total - wrote) - (n - w))
+    return any(r in SMALL_COUNTS for r in rests)
+
+
 def instrument_pair(n, total, w, wrote):
     """Return the two printed counts of an instrument row.
 
@@ -2533,15 +2544,17 @@ def instrument_pair(n, total, w, wrote):
     """
     if n in SMALL_COUNTS or w in SMALL_COUNTS:
         return count_text(n), count_text(w)
-    rests = (total - n, wrote - w, (total - wrote) - (n - w))
-    if any(r in SMALL_COUNTS for r in rests):
+    if small_rest(n, total, w, wrote):
         return bucket(n, total), bucket(w, wrote)
     return str(n), str(w)
 
 
 def instrument_table(df, out):
-    """Write instruments.tex and return the counts."""
+    """Write instruments.tex and return its printed rows."""
     counts = instrument_counts(df)
+    printed = [[label, *instrument_pair(n, len(df), w,
+                                        int(df["pass"].notna().sum()))]
+               for label, n, w in counts]
     write_table(
         os.path.join(out, "instruments.tex"),
         f"The number of consenting students (of {len(df)}) who have each"
@@ -2552,12 +2565,10 @@ def instrument_table(df, out):
         f" those who wrote, or among those who did not.",
         "tab:patterns-instruments",
         ["Instrument", "Consenting", "Wrote the exam"],
-        [[label, *instrument_pair(n, len(df), w,
-                                  int(df["pass"].notna().sum()))]
-         for label, n, w in counts],
+        printed,
         columns="lrr",
     )
-    return counts
+    return printed
 @
 
 \subsection{What the lab histories support}
@@ -2648,12 +2659,13 @@ def group_counts(groups, name):
     """Return the per-group counts of students with a predictor.
 
     If some group lacks one to four students, every group's count is
-    printed as a range, so that the counts do not tell in which group
-    the students without the predictor are.
+    printed as the block of five that holds it (a true range), so that
+    the counts do not tell in which group the students without the
+    predictor are.
     """
     have = [int(g[name].notna().sum()) for g in groups]
     if any(len(g) - n in SMALL_COUNTS for g, n in zip(groups, have)):
-        return [f"$>{len(g) - 5}$" for g in groups]
+        return [bucket(n, len(g)) for g, n in zip(groups, have)]
     return [count_text(n) for n in have]
 
 
@@ -2777,15 +2789,28 @@ for the risk difference, the test of Spearman's correlation.
 The Benjamini--Hochberg $q$-values are computed over the rows of each
 column, as a flag for which rows could be noise among this many, not
 as a decision.
-A binary predictor whose smaller value is held by fewer than five
-students gets no statistic, since the risk difference over so few is
-both unstable and close to revealing them.
+The rows form two families.
+The first is the rows fixed before the results were seen: the
+hypotheses' predictors and the exploratory ones of
+\cref{sec:predictors}.
+The second is the rows added after the first results, the
+sensitivity check (\enquote{sens.}) and the terminal part
+(\enquote{add.}), adjusted among themselves.
+Keeping them apart means that an addition cannot change the $q$-value
+of a row that was fixed in advance, which it would if the additions
+joined the first family and lengthened it.
+A binary predictor whose two-by-two table against passing has a cell
+of one to four, in either outcome version, gets no statistic; the
+check is [[small_cells]], made by the table function before
+[[association]] is called, and it also covers a value held by fewer
+than five students, since such a value makes a small cell.
 % TO BACK: percentile bootstrap; Benjamini--Hochberg as a screening
 % flag.
 
 <<constants>>=
 BOOTSTRAP = 2000
 SEED = 20261126
+LATER_ROWS = {"add.", "sens."}
 <<functions>>=
 def predictor_rng(name):
     """Return a random generator seeded by SEED and the predictor's name.
@@ -2824,8 +2849,6 @@ def association(x, y, kind, rng):
     """
     x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
     binary = set(np.unique(x)) <= {0.0, 1.0}
-    if binary and min((x == 1).sum(), (x == 0).sum()) < MIN_GROUP:
-        return (float("nan"),) * 4
     if kind == "total":
         effect = spearman(x, y)
         p = stats.spearmanr(x, y).pvalue if not math.isnan(effect) \
@@ -2917,13 +2940,16 @@ def bivariate(df, suffix, predictors=None):
                 rows[name], rows[f"total_right{suffix}"], "total", rng),
         }
     for kind in ("pass", "total"):
-        names = [n for n in results
-                 if not math.isnan(results[n][kind][3])]
-        if names:
-            q = multipletests([results[n][kind][3] for n in names],
-                              method="fdr_bh")[1]
-            for name, value in zip(names, q):
-                results[name][f"q_{kind}"] = value
+        for family in (True, False):
+            names = [n for n in results
+                     if not math.isnan(results[n][kind][3])
+                     and (results[n]["hypothesis"] in LATER_ROWS)
+                     != family]
+            if names:
+                q = multipletests([results[n][kind][3] for n in names],
+                                  method="fdr_bh")[1]
+                for name, value in zip(names, q):
+                    results[name][f"q_{kind}"] = value
     return results
 
 
@@ -2980,7 +3006,36 @@ wrote and have the predictor; a predictor's interval is the same with
 and without the other column, which the per-predictor seeds promise;
 and a binary predictor with a small cell gets no statistic.
 
+The two families are checked by adding an \enquote{add.} row to a
+cohort and comparing the original rows' $q$-values before and after.
+
+The printed $n$ is checked as well: a predictor that two writers lack
+must print as a range in the table, not as the exact count.
+
 <<test functions>>=
+def test_bivariate_table_prints_n_as_a_range(tmp_path):
+  nan = (float("nan"),) * 4
+  results = {"deep": {"hypothesis": "H1", "sign": 1, "n": 98,
+                      "wrote": 100, "pass": nan, "total": nan}}
+  bivariate_table(results, None, "", tmp_path)
+  text = (tmp_path / "bivariate_graded.tex").read_text()
+  assert "$>95$" in text and " 98 " not in text
+
+
+<<test functions>>=
+def test_an_added_row_leaves_the_original_q_values():
+  cohort = synthetic_cohort(n=60)
+  cohort["deep"] = cohort["skill"]
+  cohort["surface"] = cohort["noise"]
+  before = bivariate(cohort, "")
+  cohort["terminal_pre_any"] = cohort["skill"] + cohort["noise"]
+  after = bivariate(cohort, "")
+  for name in ("deep", "surface"):
+    for kind in ("pass", "total"):
+      assert after[name][f"q_{kind}"] == before[name][f"q_{kind}"]
+  assert "q_pass" in after["terminal_pre_any"]
+
+
 def test_bivariate_counts_seeds_and_gates():
   cohort = synthetic_cohort(n=60)
   cohort["deep"] = cohort["skill"]
@@ -3388,6 +3443,13 @@ The missing-data check compares the pass rate of the students who
 wrote and have an instrument with that of those who wrote and lack it,
 for every instrument that some writers lack, under the same two-by-two
 gate as a binary predictor.
+Its counts follow the instrument table: where that table prints a
+range because few students lack the instrument, the exact counts here
+would undo the range (in an invented cohort, 80 with and 0 without
+among the writers, beside a range for all students, says that the few
+without it all did not write),
+so the row's counts are withheld too, by the same rule
+([[small_rest]]).
 
 <<constants>>=
 MISSING_CHECKS = [("Background quiz", "programmed_before"),
@@ -3411,20 +3473,23 @@ def missing_table(df, out):
         wrote = df[df[f"pass{suffix}"].notna()]
         for label, column in MISSING_CHECKS:
             have = wrote[column].notna().astype(int)
+            withheld = small_rest(int(df[column].notna().sum()), len(df),
+                                  int(have.sum()), len(have))
             effect = (risk_difference(have, wrote[f"pass{suffix}"])
                       if min(have.sum(), len(have) - have.sum())
                       >= MIN_GROUP and not small_cells(flags, column)
+                      and not withheld
                       else float("nan"))
             table = [[int(((have == a) & (wrote[f"pass{suffix}"] == b)
                            ).sum()) for b in (1, 0)] for a in (1, 0)]
             p = (stats.fisher_exact(table).pvalue
                  if not math.isnan(effect) else float("nan"))
-            result[(label, suffix)] = (int(have.sum()),
-                                       int(len(have) - have.sum()),
-                                       effect, p, len(have))
-            rows.append([label, version, count_of(have.sum(), len(have)),
-                         count_of(len(have) - have.sum(), len(have)),
-                         number(effect), p_text(p)])
+            counts = (["---", "---"] if withheld else
+                      [count_of(have.sum(), len(have)),
+                       count_of(len(have) - have.sum(), len(have))])
+            result[(label, suffix)] = (*counts, effect, p)
+            rows.append([label, version, *counts, number(effect),
+                         p_text(p)])
     write_table(
         os.path.join(out, "missing.tex"),
         "Do the students missing an instrument pass at a different rate?"
@@ -3433,7 +3498,8 @@ def missing_table(df, out):
         " (Fisher's exact test).  --- marks a statistic withheld because"
         " a group, or a cell of the table of having the instrument by"
         " passing in either outcome version, has fewer than five"
-        " students.",
+        " students; counts are withheld where the instrument table"
+        " prints a range, since they would undo it.",
         "tab:patterns-missing",
         ["Instrument", "Outcome", "With", "Without", "Difference", "$p$"],
         rows,
@@ -3460,6 +3526,17 @@ def test_missing_table_gates_small_cells(tmp_path):
   result = missing_table(pd.DataFrame(data), tmp_path)
   assert math.isnan(result[("Debugging pre-quiz", "")][2])
   assert not math.isnan(result[("Terminal pre-quiz", "")][2])
+
+
+def test_missing_counts_follow_the_instrument_ranges(tmp_path):
+  n = 40
+  data = {column: [1.0] * n for _, column in MISSING_CHECKS}
+  data["pass"] = [1.0] * 15 + [0.0] * 15 + [None] * 10
+  data["pass_q20"] = data["pass"]
+  data["debug_pre"] = [1.0] * 38 + [None] * 2
+  result = missing_table(pd.DataFrame(data), tmp_path)
+  assert result[("Debugging pre-quiz", "")][:2] == ("---", "---")
+  assert result[("R-SPQ-2F", "")][:2] == ("30", "0")
 @
 
 \subsection{The summary}
@@ -3510,6 +3587,17 @@ def holds(first, second, sign=0):
     return verdict
 @
 
+The conversion of printed cells to the summary's plain text keeps a
+withheld \enquote{---} as it is and turns only the en dash of a range
+into a hyphen.
+
+<<test functions>>=
+def test_plain_keeps_withheld_cells():
+  assert plain("---") == "---"
+  assert plain("$<5$") == "<5" and plain("$>97$") == ">97"
+  assert plain("120--124") == "120-124"
+@
+
 The flag for multiplicity is checked as well: an association that
 holds with a $q$ under 0.05 in both versions is a result, one with a
 larger $q$ in either is not.
@@ -3517,12 +3605,16 @@ larger $q$ in either is not.
 <<test functions>>=
 def test_verdict_flags_q_values():
   up = (0.3, 0.1, 0.5, 0.01)
-  graded = {"sign": 1, "pass": up, "q_pass": 0.01}
+  graded = {"sign": 1, "pass": up, "q_pass": 0.01, "hypothesis": "H3"}
   credited = {"sign": 1, "pass": up, "q_pass": 0.02}
-  assert verdict(graded, credited, "pass") == "both"
+  graded["hypothesis"] = "H3"
+  assert verdict(graded, credited, "pass") == \
+    "both, robust to multiplicity"
   credited["q_pass"] = 0.2
-  assert verdict(graded, credited, "pass").endswith(
-    "not robust to multiplicity")
+  assert verdict(graded, credited, "pass") == \
+    "both; not robust to multiplicity"
+  graded["hypothesis"] = "expl."
+  assert verdict(graded, credited, "pass").endswith("(exploratory)")
 
 
 def test_holds_needs_both_versions_with_one_sign():
@@ -3537,6 +3629,12 @@ def test_holds_needs_both_versions_with_one_sign():
 @
 
 <<functions>>=
+def plain(text):
+    """Return a printed LaTeX cell as plain text for the summary."""
+    text = str(text).replace("$<5$", "<5").replace("$>", ">")
+    return re.sub(r"(\d)--(\d)", r"\1-\2", text.replace("$", ""))
+
+
 def q_text(result, kind):
     """Return a result's q-value as text."""
     q = result.get(f"q_{kind}", float("nan"))
@@ -3549,7 +3647,11 @@ def verdict(graded, credited, kind):
     if result.startswith("both"):
         qs = [r.get(f"q_{kind}", float("nan")) for r in (graded, credited)]
         if any(math.isnan(q) or q >= 0.05 for q in qs):
-            result += "; exploratory, not robust to multiplicity"
+            result += "; not robust to multiplicity"
+        else:
+            result += ", robust to multiplicity"
+        if graded["hypothesis"] in ("expl.", "add.", "sens."):
+            result += " (exploratory)"
     return result
 
 
@@ -3599,9 +3701,8 @@ def summary(df, check, flow, instruments, labs, results, fits, within,
             for j, (s, n) in enumerate(zip(STATUSES, flow[suffix])))
         lines.append(f"- {label}: {cells}")
     lines += ["", "## Instruments (consenting / of those, wrote)", ""]
-    wrote = int(df["pass"].notna().sum())
-    lines += [f"- {label}: {count_of(n, len(df), False)} /"
-              f" {count_of(w, wrote, False)}" for label, n, w in instruments]
+    lines += [f"- {label}: {plain(n)} / {plain(w)}"
+              for label, n, w in instruments]
     lines += ["", "## Lab histories (accepted, failed, resubmitted,"
               " pending, not handed in)", ""]
     for name, counts in labs.items():
@@ -3628,6 +3729,16 @@ def summary(df, check, flow, instruments, labs, results, fits, within,
                      f" (n={count_of(g['n'], g['wrote'], False)}): "
                      + "; ".join(parts))
     lines += ["", "## Models (term: graded / Q20 -> holds)", ""]
+    both = [f"{model}: {name} ({'OR' if kind == 'logit' else 'b'})"
+            for model in MODELS for name in MODELS[model]
+            for kind in ("logit", "ols")
+            if None not in (pair := [model_term(fits[(model, s)], kind,
+                                                name) for s in VERSIONS])
+            and holds(*pair) == "both"]
+    lines.append("Terms whose interval excludes no association in both"
+                 " versions: " + (", ".join(both) if both else "none")
+                 + ".")
+    lines.append("")
     for model in MODELS:
         graded_fit, credited_fit = fits[(model, "")], fits[(model, "_q20")]
         notes = "; ".join(f"{VERSIONS[s]}: {fits[(model, s)]['note']}"
@@ -3659,13 +3770,11 @@ def summary(df, check, flow, instruments, labs, results, fits, within,
               f" (n={count_of(n, len(df), False)})"
               for scale, (a, n) in alpha.items()]
     lines += ["", "## Missing data (pass rate with minus without)", ""]
-    for (label, suffix), (with_, without, effect, p, total) in \
-            missing.items():
+    for (label, suffix), (with_, without, effect, p) in missing.items():
         effect = "n/a" if math.isnan(effect) else f"{effect:.2f}"
         p = "n/a" if math.isnan(p) else f"{p:.3f}"
         lines.append(f"- {label}, {VERSIONS[suffix]}:"
-                     f" {count_of(with_, total, False)} with,"
-                     f" {count_of(without, total, False)} without,"
+                     f" {plain(with_)} with, {plain(without)} without,"
                      f" difference {effect}, p {p}")
     return "\n".join(lines) + "\n"
 @
@@ -3865,13 +3974,12 @@ is preferred when a student took both, the other room's taken
 otherwise, and [[terminal_pre_where]] and [[terminal_post_where]] say
 which (1 this course, 2 datintro26, 0 neither), for the descriptive
 table only.
-A task counts as done if it was graded pass, in either room, by the
-day of the exam: the other course runs into the next term, so done
+A task counts as done if it was graded pass, in either room, before
+the exam started: the other course runs into the next term, so done
 means done by the exam.
 
 <<constants>>=
-TERMINAL_DEADLINE = datetime.datetime(2026, 11, 26, 23, 0,
-                                      tzinfo=datetime.timezone.utc)
+TERMINAL_DEADLINE = EXAM_START
 ROOM_CODES = {"prgi26": 1, "datintro26": 2}
 <<functions>>=
 def terminal_variables(rows):
@@ -3904,8 +4012,8 @@ def terminal_variables(rows):
 
 The rules are checked on invented rows: a pre-quiz in both rooms (this
 course's wins), a post-quiz only in the other room, one taken after
-the exam (it does not count), and tasks graded before and after the
-day of the exam.
+the exam (it does not count), and tasks graded before the exam and
+in the afternoon after it.
 
 <<test functions>>=
 def terminal_row(room, part, score="", points="", submitted="",
@@ -3922,7 +4030,7 @@ def test_terminal_variables():
           terminal_row("datintro26", "lab", grade="P",
                        graded="2026-11-20T10:00:00Z"),
           terminal_row("prgi26", "guide", grade="P",
-                       graded="2026-11-27T10:00:00Z"),
+                       graded="2026-11-26T15:00:00Z"),
           terminal_row("datintro26", "enrolled")]
   result = terminal_variables(rows)
   assert (result["terminal_pre_any"], result["terminal_pre_where"]) \
@@ -3944,42 +4052,42 @@ def test_terminal_variables():
 The terminal variables join the main tables as exploratory rows,
 labelled \enquote{add.} for the addition; [[datintro_enrolled]] is
 described only.
-Where the pre- and post-quiz answers came from is shown in aggregate,
-by outcome, in [[terminal.tex]], and the missing-data check is redone
-with the pre-quiz from either room.
+Where the pre- and post-quiz answers came from is shown in aggregate
+in [[terminal.tex]], among those who wrote but not by outcome: split
+by outcome, the small cells of the other room could be worked out from
+the counts that the instrument and missing-data tables print for the
+same quizzes.
+The missing-data check is redone with the pre-quiz from either room.
 
 <<functions>>=
 def terminal_table(df, out):
     """Write terminal.tex and return the summary section's text."""
     wrote = df[df["pass"].notna()]
+    table = [[int((wrote[f"terminal_{part}_where"] == w).sum())
+              for w in (1, 2, 0)] for part in ("pre", "post")]
+    hidden, totals = suppression_mask(table, column_totals=False)
     rows, lines = [], ["", "## Addition: the terminal part (2026-11-26)",
                        ""]
-    for part in ("pre", "post"):
-        table = [[int(((wrote[f"terminal_{part}_where"] == w)
-                       & (wrote["pass"] == k)).sum()) for w in (1, 2, 0)]
-                 for k in (0, 1)]
-        hidden, totals = suppression_mask(table)
-        for k, label in enumerate(("failed", "passed")):
-            cells = [cell_text(n, hidden[k][j])
-                     for j, n in enumerate(table[k])]
-            rows.append([f"{part}-quiz, {label}"] + cells)
-            lines.append(f"- terminal {part}-quiz (this course /"
-                         f" datintro26 / neither), {label}: "
-                         + ", ".join(c.replace("$<5$", "<5")
-                                     for c in cells))
-        if totals:
-            lines.append("  (some totals withheld)")
+    for k, part in enumerate(("pre", "post")):
+        cells = [cell_text(n, hidden[k][j]) for j, n in enumerate(table[k])]
+        total = "---" if ("row", k) in totals else len(wrote)
+        rows.append([f"{part}-quiz"] + cells + [total])
+        lines.append(f"- terminal {part}-quiz taken in this course /"
+                     f" datintro26 / neither, of {total} who wrote: "
+                     + ", ".join(plain(c) for c in cells))
     write_table(
         os.path.join(out, "terminal.tex"),
         "Added on 26 November 2026, after the first results: in which"
         " Canvas room the consenting students who wrote the exam took"
         " the terminal pre- and post-quiz (this course's, prgi26, or the"
         " sibling course DD1301's, datintro26, where the course's"
-        " terminal part was placed; the copies have identical items),"
-        " by exam outcome as graded.  A student who took a quiz in both"
-        " rooms counts under prgi26.",
+        " terminal part was placed; the copies have identical items).  A"
+        " student who took a quiz in both rooms counts under prgi26.  The"
+        " rooms are not split by exam outcome, since with the counts of"
+        " the other tables that split would give small groups' outcomes"
+        " away.",
         "tab:patterns-terminal",
-        ["Quiz, outcome", "prgi26", "datintro26", "Neither"],
+        ["Quiz", "prgi26", "datintro26", "Neither", "Wrote"],
         rows,
     )
     return "\n".join(lines) + "\n"
