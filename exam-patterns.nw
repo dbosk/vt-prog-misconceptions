@@ -375,6 +375,29 @@ association it concerns was computed, except where stated.
   pre-quiz here took it there.
   It is described in \cref{sec:terminal} and kept out of the
   hypothesis tests.
+\item[The clock of the terminal tasks] Changed on 27 November 2026,
+  after the results had been seen, on the course teacher's information
+  that grading lags about a day behind the work.
+  A task first counted as done if graded pass before the exam started;
+  it now counts if the passing version was submitted before the exam
+  started, or, for the terminal tasks, which have no submission time,
+  if it was graded pass within a day of the exam's start
+  (\cref{sec:terminal}).
+  Every other measure of what was done by the exam was already clocked
+  by submission time: the labs (for the FeedbackFruits labs, the time
+  FeedbackFruits sent the grade, the only time Canvas has), the quizzes
+  and the practice exams.
+  The change moves one row, recorded here so that it can be seen not
+  to rescue or remove a result unnoticed.
+  Under the grading clock, [[terminal_lab_done]] was withheld, since a
+  cell of its two-by-two table fell under five; under the new clock
+  (run of 27 November 2026) it is printed, with a risk difference
+  against passing of 0.01 [$-0.27$, 0.29] as graded and Spearman
+  correlations with questions right of 0.06 and 0.05; it does not
+  hold in both versions.
+  No other row's effect moved; the $q$-values of the second family
+  (\cref{sec:analysis}) shift because the row joins it again, and the
+  first family is untouched.
 \item[What counts as holding] The section above states only
   conclusions that hold in both outcome versions.
   The summary makes that rule mechanical: an association holds when
@@ -3926,9 +3949,9 @@ def normal_login(login):
 @
 
 The fetcher reads each room's student roster and, for the consenting
-students, every submission of the four parts: score and submission
-time of a quiz, grade and grading time of a task (tasks are presented
-or checked, not handed in, so they have no submission time).
+students, every version in the submission history of the four parts,
+each with its own score, submission time, grade and grading time, so
+that a grade stays tied to the attempt that earned it.
 A row with part [[enrolled]] records that the student is enrolled in
 the other room.
 
@@ -3951,19 +3974,24 @@ def fetch_terminal(canvas, consent):
                      for login in sorted(users.values())]
         for part, assignment_id in parts.items():
             assignment = course.get_assignment(assignment_id)
-            for submission in assignment.get_submissions():
+            for submission in assignment.get_submissions(
+                    include=["submission_history"]):
                 login = users.get(submission.user_id)
-                if not login or not (submission.submitted_at
-                                     or submission.grade):
+                if not login:
                     continue
-                rows.append({
-                    "login": login, "room": room, "part": part,
-                    "score": submission.score,
-                    "points": assignment.points_possible,
-                    "submitted_at": submission.submitted_at or "",
-                    "grade": submission.grade or "",
-                    "graded_at": submission.graded_at or "",
-                })
+                history = (getattr(submission, "submission_history", None)
+                           or [submission.__dict__])
+                for entry in history:
+                    if not (entry.get("submitted_at") or entry.get("grade")):
+                        continue
+                    rows.append({
+                        "login": login, "room": room, "part": part,
+                        "score": entry.get("score"),
+                        "points": assignment.points_possible,
+                        "submitted_at": entry.get("submitted_at") or "",
+                        "grade": entry.get("grade") or "",
+                        "graded_at": entry.get("graded_at") or "",
+                    })
     return rows
 @
 
@@ -3974,12 +4002,28 @@ is preferred when a student took both, the other room's taken
 otherwise, and [[terminal_pre_where]] and [[terminal_post_where]] say
 which (1 this course, 2 datintro26, 0 neither), for the descriptive
 table only.
-A task counts as done if it was graded pass, in either room, before
-the exam started: the other course runs into the next term, so done
-means done by the exam.
+A task counts as done if a version graded pass was done before the
+exam started; the other course runs into the next term, so done means
+done by the exam.
+The clock for that is the version's submission time where Canvas
+keeps one: a pass given to a version submitted after the exam started
+does not count, and a later version does not hide an earlier pass,
+since each version keeps its own grade.
+The two terminal tasks, however, are of Canvas's submission type
+\enquote{none}: they are shown to an assistant, not handed in, and
+their history holds one version without a submission time, only a
+grading time.
+The grading time is a late clock: the course's teacher reports that
+grading lags about a day behind the work (27 November 2026), and in
+this course's room most passes of the terminal lab were entered in one
+batch in the night after the exam.
+So for a version without a submission time, the task counts as done if
+it was graded pass within one day of the exam's start; this is the
+nearest rule the data allow, and it may count a task done in the
+afternoon after the exam (\cref{sec:deviations}).
 
 <<constants>>=
-TERMINAL_DEADLINE = EXAM_START
+GRADING_LAG = datetime.timedelta(days=1)
 ROOM_CODES = {"prgi26": 1, "datintro26": 2}
 <<functions>>=
 def terminal_variables(rows):
@@ -4003,17 +4047,57 @@ def terminal_variables(rows):
                                         is not None)
     for part in ("lab", "guide"):
         result[f"terminal_{part}_done"] = int(any(
-            r["part"] == part and r["grade"] == "P"
-            and parse_time(r["graded_at"]) is not None
-            and parse_time(r["graded_at"]) < TERMINAL_DEADLINE
-            for r in rows))
+            r["part"] == part and task_done_by_exam(r) for r in rows))
     return result
+
+
+def task_done_by_exam(version):
+    """Return whether a task version was a pass done before the exam.
+
+    The submission time decides if there is one; otherwise the grading
+    time, allowing GRADING_LAG for the grading to catch up.
+    """
+    if version["grade"] != "P":
+        return False
+    submitted = parse_time(version["submitted_at"])
+    if submitted is not None:
+        return submitted < EXAM_START
+    graded = parse_time(version["graded_at"])
+    return graded is not None and graded < EXAM_START + GRADING_LAG
+@
+
+The clock is checked on invented versions: a pass submitted before
+the exam and graded after it counts; a pass on a version submitted
+after the exam does not; an earlier pass is not hidden by a later
+resubmission; and without a submission time, a pass graded within the
+day after the exam's start counts and one graded later does not.
+
+<<test functions>>=
+def test_a_task_is_clocked_by_its_submission():
+  passed = terminal_row("prgi26", "lab", submitted=BEFORE, grade="P",
+                        graded=AFTER)
+  late = terminal_row("prgi26", "lab", submitted=AFTER, grade="P",
+                      graded=AFTER)
+  again = terminal_row("prgi26", "lab", submitted=AFTER, grade="",
+                       graded="")
+  assert terminal_variables([passed])["terminal_lab_done"] == 1
+  assert terminal_variables([late])["terminal_lab_done"] == 0
+  assert terminal_variables([passed, again])["terminal_lab_done"] == 1
+
+
+def test_a_task_without_submission_time_allows_a_day_of_grading():
+  night = terminal_row("prgi26", "lab", grade="P",
+                       graded="2026-11-27T00:30:00Z")
+  later = terminal_row("prgi26", "lab", grade="P",
+                       graded="2026-11-27T13:30:00Z")
+  assert terminal_variables([night])["terminal_lab_done"] == 1
+  assert terminal_variables([later])["terminal_lab_done"] == 0
 @
 
 The rules are checked on invented rows: a pre-quiz in both rooms (this
 course's wins), a post-quiz only in the other room, one taken after
 the exam (it does not count), and tasks graded before the exam and
-in the afternoon after it.
+two days after it.
 
 <<test functions>>=
 def terminal_row(room, part, score="", points="", submitted="",
@@ -4030,7 +4114,7 @@ def test_terminal_variables():
           terminal_row("datintro26", "lab", grade="P",
                        graded="2026-11-20T10:00:00Z"),
           terminal_row("prgi26", "guide", grade="P",
-                       graded="2026-11-26T15:00:00Z"),
+                       graded="2026-11-28T15:00:00Z"),
           terminal_row("datintro26", "enrolled")]
   result = terminal_variables(rows)
   assert (result["terminal_pre_any"], result["terminal_pre_where"]) \
