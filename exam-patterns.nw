@@ -311,7 +311,7 @@ predictor was joined with any exam outcome.
 \item The three practice exams' answer tables, saved and deleted the
   same way: students and attempts per exam, the positions present, the
   rows of the replaced question~19 and their points, and an attempt
-  number that occurs twice for one student.
+  number that can occur twice for a student.
 \item The answer tables of the debugging pre-quiz, a catch-up concept
   quiz, the classes before-quiz and the end-of-course quiz (students,
   attempts, right counts), and the failure of the table command on the
@@ -366,6 +366,15 @@ association it concerns was computed, except where stated.
   roster no longer lists have no login ID to join on and are left out
   (\cref{sec:fetch}); only their number, as \enquote{$<5$} if small,
   is kept.
+\item[An addition: the terminal part] Added on 26 November 2026,
+  after the first results had been seen, at the course teacher's
+  request, and exploratory throughout: the terminal pre- and
+  post-quiz and the two terminal tasks from both Canvas rooms where
+  they ran, this course's and the sibling course DD1301's
+  (datintro26), to see whether the students who skipped the terminal
+  pre-quiz here took it there.
+  It is described in \cref{sec:terminal} and kept out of the
+  hypothesis tests.
 \item[What counts as holding] The section above states only
   conclusions that hold in both outcome versions.
   The summary makes that rule mechanical: an association holds when
@@ -1149,6 +1158,7 @@ def fetch(data):
         "practice": fetch_practice(roster, consent),
         "fbf": fetch_fbf(roster, consent),
         "pageviews": fetch_page_views(host, token, roster, consent),
+        "terminal": fetch_terminal(canvas, consent),
     }
     for name, fieldnames in RAW_FILES.items():
         write_rows(raw_path(data, name), rows[name], fieldnames)
@@ -1955,6 +1965,7 @@ row |= lab_variables(versions, due)
 row |= practice_variables(practice_attempts(
     grouped["practice"].get(login, []), full_points))
 row |= engagement(grouped["fbf"].get(login, []), first("pageviews"))
+row |= terminal_variables(grouped["terminal"].get(login, []))
 if regular is not None:
     row["regular"] = int(login in regular)
 exam = first("exam")
@@ -2324,8 +2335,11 @@ PREDICTORS = [
     ("notes_opened", "expl.", 0), ("videos_opened", "expl.", 0),
     ("page_views", "expl.", 0), ("participations", "expl.", 0),
     ("regular", "expl.", 0),
+    ("terminal_pre_any", "add.", 0), ("terminal_post_taken", "add.", 0),
+    ("terminal_post_any", "add.", 0), ("terminal_lab_done", "add.", 0),
+    ("terminal_guide_done", "add.", 0),
 ]
-DESCRIBED_ONLY = ["concepts_end"]
+DESCRIBED_ONLY = ["concepts_end", "datintro_enrolled"]
 VERSIONS = {"": "as graded", "_q20": "question 20 credited"}
 <<functions>>=
 def present_predictors(df):
@@ -2471,6 +2485,8 @@ INSTRUMENTS = [
     ("R-SPQ-2F, course start (complete)", "deep"),
     ("Debugging pre-quiz", "debug_pre"),
     ("Terminal pre-quiz", "terminal_pre"),
+    ("Terminal pre-quiz, either room", "terminal_pre_any"),
+    ("Terminal post-quiz, either room", "terminal_post_any"),
     ("All five catch-up concept quizzes", "concept_mid"),
     ("Classes and dictionaries, before", "classes_before"),
     ("Classes and dictionaries, after", "classes_after"),
@@ -2877,11 +2893,16 @@ it returns the numbers so that the summary can compare the two
 outcome versions.
 
 <<functions>>=
-def bivariate(df, suffix):
-    """Return {predictor: {hypothesis, sign, n, pass:(...), total:(...)}}."""
+def bivariate(df, suffix, predictors=None):
+    """Return {predictor: {hypothesis, sign, n, pass:(...), total:(...)}}.
+
+    `predictors` defaults to the present ones of PREDICTORS.
+    """
     wrote = df[df[f"pass{suffix}"].notna()]
     results = {}
-    for name, hypothesis, sign in present_predictors(df):
+    if predictors is None:
+        predictors = present_predictors(df)
+    for name, hypothesis, sign in predictors:
         rng = predictor_rng(name)
         rows = wrote[[name, f"pass{suffix}", f"total_right{suffix}"]
                      ].dropna()
@@ -3375,7 +3396,8 @@ MISSING_CHECKS = [("Background quiz", "programmed_before"),
                   ("Five catch-up concept quizzes", "concept_mid"),
                   ("Containers, after", "containers_after"),
                   ("Files, after", "files_after"),
-                  ("Practice exam 3, first attempt", "ep3_first_right")]
+                  ("Practice exam 3, first attempt", "ep3_first_right"),
+                  ("Terminal pre-quiz, either room", "terminal_pre_any")]
 <<functions>>=
 def missing_table(df, out):
     """Write missing.tex and return the rows of numbers per instrument."""
@@ -3683,9 +3705,12 @@ def analyse(data):
     within = within_table(df, out)
     alpha = reliability_table(df, out)
     missing = missing_table(df, out)
+    text = summary(df, check, flow, instruments, labs, results, fits,
+                   within, alpha, missing)
+    if "terminal_pre_where" in df and df["terminal_pre_where"].notna().any():
+        text += terminal_table(df, out)
     with open(os.path.join(out, "results.md"), "w") as outfile:
-        outfile.write(summary(df, check, flow, instruments, labs, results,
-                              fits, within, alpha, missing))
+        outfile.write(text)
     print(f"wrote the tables and results.md to {out}")
 @
 
@@ -3712,6 +3737,9 @@ def test_analyse_end_to_end_without_logins(tmp_path, monkeypatch):
     data |= {f"{name}_submitted": 1, f"{name}_first_try": 1,
              f"{name}_failed_once": 0}
   data |= {f"{lab}_done": rng.integers(0, 2, 60) for lab in LABS}
+  data |= {"datintro_enrolled": rng.integers(0, 2, 60),
+           "terminal_pre_where": rng.integers(0, 3, 60),
+           "terminal_post_where": rng.integers(0, 3, 60)}
   for suffix in VERSIONS:
     data[f"pass{suffix}"] = cohort[f"pass{suffix}"]
     data[f"total_right{suffix}"] = cohort[f"total_right{suffix}"]
@@ -3729,8 +3757,232 @@ def test_analyse_end_to_end_without_logins(tmp_path, monkeypatch):
   outputs = sorted(p.name for p in (tmp_path / "out").iterdir())
   assert "results.md" in outputs and "bivariate_graded.tex" in outputs
   assert "models.tex" in outputs and "within.tex" in outputs
+  assert "terminal.tex" in outputs
+  assert "Addition: the terminal part" in (
+    tmp_path / "out" / "results.md").read_text()
   for path in (tmp_path / "out").iterdir():
     assert "stu0" not in path.read_text()
+@
+
+\section{An addition: the terminal part}
+\label{sec:terminal}
+
+The course's first week teaches the terminal, and its terminal
+instruments live in two Canvas rooms: this course's, and that of the
+sibling course DD1301 (datintro26), which many of the students also
+take.
+The course's teacher placed the terminal part in the other room to
+avoid running it twice; it is part of this course, and this course's
+consent covers it (the teacher's decision of 26 November 2026).
+This course's room also has its own copies of the terminal pre- and
+post-quiz and of the two terminal tasks, so a student's answer may be
+in either room.
+The other course's own content (its Git and \LaTeX{} labs) and its own
+consent item are not read.
+The addition was made on 26 November 2026, after the first results
+had been seen, to ask whether the students who skipped the terminal
+pre-quiz here took it there (\cref{sec:deviations}); it is
+exploratory, and kept out of the hypothesis tests.
+
+\subsection{The instruments in the two rooms}
+
+There are four terminal instruments, each with one copy per room: the
+pre-quiz, the post-quiz, the lab \enquote{The terminal}, and
+\enquote{Guide to accessing the terminal}, a task whose description
+asks the student to make sure they have a terminal to use, on their
+own computer or on a remote system, which makes it a terminal task.
+Before merging, the copies of each quiz were compared item by item:
+the pre-quizzes have the same 20 items (bodies, types, choices,
+scoring) and 13 points, the post-quizzes the same 21 items and 14
+points, so a score from either room measures the same thing.
+The two rooms spell login IDs with and without the institution's
+domain, so logins are compared in a normal form, lower case without
+the domain; the keys of the data stay this course's login IDs.
+
+<<constants>>=
+DATINTRO_REGEX = "datintro26"
+TERMINAL_PARTS = {
+    "prgi26": {"pre": 394740, "post": 394754, "lab": 394748,
+               "guide": 394746},
+    "datintro26": {"pre": 393918, "post": 393919, "lab": 389843,
+                   "guide": 389832},
+}
+RAW_FILES["terminal"] = ["login", "room", "part", "score", "points",
+                         "submitted_at", "grade", "graded_at"]
+<<functions>>=
+def normal_login(login):
+    """Return a login ID in lower case without the domain."""
+    login = (login or "").strip().lower()
+    return login[:-len("@kth.se")] if login.endswith("@kth.se") else login
+@
+
+The fetcher reads each room's student roster and, for the consenting
+students, every submission of the four parts: score and submission
+time of a quiz, grade and grading time of a task (tasks are presented
+or checked, not handed in, so they have no submission time).
+A row with part [[enrolled]] records that the student is enrolled in
+the other room.
+
+<<functions>>=
+def fetch_terminal(canvas, consent):
+    """Return the terminal-part rows of consenting students, both rooms."""
+    ours = {normal_login(login): login for login in consent}
+    rows = []
+    for room, parts in TERMINAL_PARTS.items():
+        course = next(c for c in canvas.get_courses()
+                      if room in (c.course_code or "")
+                      or room in (c.name or ""))
+        users = {}
+        for user in course.get_users(enrollment_type=["student"]):
+            key = normal_login(getattr(user, "login_id", None))
+            if key in ours:
+                users[user.id] = ours[key]
+        if room == DATINTRO_REGEX:
+            rows += [{"login": login, "room": room, "part": "enrolled"}
+                     for login in sorted(users.values())]
+        for part, assignment_id in parts.items():
+            assignment = course.get_assignment(assignment_id)
+            for submission in assignment.get_submissions():
+                login = users.get(submission.user_id)
+                if not login or not (submission.submitted_at
+                                     or submission.grade):
+                    continue
+                rows.append({
+                    "login": login, "room": room, "part": part,
+                    "score": submission.score,
+                    "points": assignment.points_possible,
+                    "submitted_at": submission.submitted_at or "",
+                    "grade": submission.grade or "",
+                    "graded_at": submission.graded_at or "",
+                })
+    return rows
+@
+
+\subsection{Deriving}
+
+A quiz counts if it was submitted before the exam; this course's copy
+is preferred when a student took both, the other room's taken
+otherwise, and [[terminal_pre_where]] and [[terminal_post_where]] say
+which (1 this course, 2 datintro26, 0 neither), for the descriptive
+table only.
+A task counts as done if it was graded pass, in either room, by the
+day of the exam: the other course runs into the next term, so done
+means done by the exam.
+
+<<constants>>=
+TERMINAL_DEADLINE = datetime.datetime(2026, 11, 26, 23, 0,
+                                      tzinfo=datetime.timezone.utc)
+ROOM_CODES = {"prgi26": 1, "datintro26": 2}
+<<functions>>=
+def terminal_variables(rows):
+    """Return the terminal-part variables of one student's rows."""
+    result = {"datintro_enrolled": int(any(r["part"] == "enrolled"
+                                           for r in rows))}
+    for part in ("pre", "post"):
+        score, where = None, 0
+        for room in ("prgi26", "datintro26"):
+            taken = [r for r in rows if r["room"] == room
+                     and r["part"] == part
+                     and before_exam(r["submitted_at"])
+                     and r["score"] not in ("", None)]
+            if taken:
+                score = float(taken[0]["score"]) / float(taken[0]["points"])
+                where = ROOM_CODES[room]
+                break
+        result[f"terminal_{part}_any"] = score
+        result[f"terminal_{part}_where"] = where
+    result["terminal_post_taken"] = int(result["terminal_post_any"]
+                                        is not None)
+    for part in ("lab", "guide"):
+        result[f"terminal_{part}_done"] = int(any(
+            r["part"] == part and r["grade"] == "P"
+            and parse_time(r["graded_at"]) is not None
+            and parse_time(r["graded_at"]) < TERMINAL_DEADLINE
+            for r in rows))
+    return result
+@
+
+The rules are checked on invented rows: a pre-quiz in both rooms (this
+course's wins), a post-quiz only in the other room, one taken after
+the exam (it does not count), and tasks graded before and after the
+day of the exam.
+
+<<test functions>>=
+def terminal_row(room, part, score="", points="", submitted="",
+                 grade="", graded=""):
+  return {"login": "stu001", "room": room, "part": part, "score": score,
+          "points": points, "submitted_at": submitted, "grade": grade,
+          "graded_at": graded}
+
+
+def test_terminal_variables():
+  rows = [terminal_row("prgi26", "pre", 13, 13, BEFORE),
+          terminal_row("datintro26", "pre", 0, 13, BEFORE),
+          terminal_row("datintro26", "post", 7, 14, BEFORE),
+          terminal_row("datintro26", "lab", grade="P",
+                       graded="2026-11-20T10:00:00Z"),
+          terminal_row("prgi26", "guide", grade="P",
+                       graded="2026-11-27T10:00:00Z"),
+          terminal_row("datintro26", "enrolled")]
+  result = terminal_variables(rows)
+  assert (result["terminal_pre_any"], result["terminal_pre_where"]) \
+    == (1.0, 1)
+  assert (result["terminal_post_any"], result["terminal_post_where"]) \
+    == (0.5, 2)
+  assert result["terminal_post_taken"] == 1
+  assert result["terminal_lab_done"] == 1
+  assert result["terminal_guide_done"] == 0
+  assert result["datintro_enrolled"] == 1
+  late = [terminal_row("datintro26", "post", 7, 14, AFTER)]
+  assert terminal_variables(late)["terminal_post_taken"] == 0
+  assert terminal_variables(late)["datintro_enrolled"] == 0
+  assert normal_login("Stu001@KTH.se") == normal_login("stu001")
+@
+
+\subsection{Output}
+
+The terminal variables join the main tables as exploratory rows,
+labelled \enquote{add.} for the addition; [[datintro_enrolled]] is
+described only.
+Where the pre- and post-quiz answers came from is shown in aggregate,
+by outcome, in [[terminal.tex]], and the missing-data check is redone
+with the pre-quiz from either room.
+
+<<functions>>=
+def terminal_table(df, out):
+    """Write terminal.tex and return the summary section's text."""
+    wrote = df[df["pass"].notna()]
+    rows, lines = [], ["", "## Addition: the terminal part (2026-11-26)",
+                       ""]
+    for part in ("pre", "post"):
+        table = [[int(((wrote[f"terminal_{part}_where"] == w)
+                       & (wrote["pass"] == k)).sum()) for w in (1, 2, 0)]
+                 for k in (0, 1)]
+        hidden, totals = suppression_mask(table)
+        for k, label in enumerate(("failed", "passed")):
+            cells = [cell_text(n, hidden[k][j])
+                     for j, n in enumerate(table[k])]
+            rows.append([f"{part}-quiz, {label}"] + cells)
+            lines.append(f"- terminal {part}-quiz (this course /"
+                         f" datintro26 / neither), {label}: "
+                         + ", ".join(c.replace("$<5$", "<5")
+                                     for c in cells))
+        if totals:
+            lines.append("  (some totals withheld)")
+    write_table(
+        os.path.join(out, "terminal.tex"),
+        "Added on 26 November 2026, after the first results: in which"
+        " Canvas room the consenting students who wrote the exam took"
+        " the terminal pre- and post-quiz (this course's, prgi26, or the"
+        " sibling course DD1301's, datintro26, where the course's"
+        " terminal part was placed; the copies have identical items),"
+        " by exam outcome as graded.  A student who took a quiz in both"
+        " rooms counts under prgi26.",
+        "tab:patterns-terminal",
+        ["Quiz, outcome", "prgi26", "datintro26", "Neither"],
+        rows,
+    )
+    return "\n".join(lines) + "\n"
 @
 
 \section{The command line}
