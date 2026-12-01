@@ -677,12 +677,18 @@ prints.
   Its first plan, with the sibling's strict lookup alone, was fixed in
   commit 078b346 before any school variable was joined with an outcome
   and run in commit 1dbc743.
-  The tiered resolution that replaces it was decided by the analysis
-  lead before that run, but is committed after it (commit 87c71ef,
-  \cref{sec:schools-revised}), after the run's results had been seen;
-  its rules, their checks and the hand-check were written by an agent
-  without access to any outcome, and the strict-lookup result is kept
-  as a sensitivity analysis.
+  The tiered resolution that replaces it was sent by the analysis lead
+  before that run, its tiers, formal check and rule of ten writers
+  reaching the implementing agent only after the run, and the
+  hand-check's threshold and role were fixed after the run's results
+  were known to both (commit 87c71ef; \cref{sec:schools-revised} gives
+  the times); its rules, their checks and the hand-check were written
+  by an agent without access to any outcome, and the strict-lookup
+  result is kept as a sensitivity analysis.
+  The commits 87c71ef and 863bd49 were recreated on 1 December
+  2026, before they were published, to remove counts under five from
+  their prose; their content is otherwise identical, apart from the
+  hash of the first that the second cites.
   A contrast is tested only with ten writers in each group, and its
   $q$-values print only as marks in both versions, since in a small
   family the exact ones would show a withheld test's $p$-value.
@@ -1507,6 +1513,7 @@ applied as written, and none may enter the repository.
 
 import copy
 import csv
+import hashlib
 import json
 import math
 import os
@@ -5895,16 +5902,30 @@ The reason is the strict lookup's recall: it resolves about three in
 ten gymnasium answers, and the answers it does not find are unlikely
 to be missing at random.
 
-The order of events, as it was.
-The analysis lead decided on 1 December 2026, before any school
-variable had been joined with an outcome, to resolve the types in
-tiers, with the acceptance checks and the rule of ten writers per
-group below, from an outcome-blind look at the answers the strict
-lookup did not find.
-That instruction crossed with the run of the strict-lookup plan, so it
-is committed after that run (commit 1dbc743), whose school-by-outcome
-results the analysis lead and the agent that implements this program
-have both seen.
+The order of events, in local time on 1 December 2026, from the
+analysis lead's account of its messages, the commits in git and the
+implementing agent's logs.
+At 18:28 the analysis lead briefed the four contrasts; at 18:30 the
+lead sent the three tiers and the formal check at 95\,\%; at
+18:31:29 the first plan, with the strict lookup alone, was committed
+(078b346); and at 18:31:53 the lead sent the rule of ten writers per
+group, knowing the group sizes among the writers and no outcome.
+Those messages reached the agent that implements this program only
+after it had implemented and run the strict-lookup analysis: its first
+run joining the school variables with the outcomes ended at 19:00:45
+(the time of its log; it was run again after fixes, last at
+19:20:12), and it was committed at 19:24:01 (1dbc743); its results
+reached the analysis lead at 19:25.
+The brief for the agent without access to outcomes was written just
+before that.
+At 19:41, when the strict results were known to the lead and to the
+implementing agent, the lead fixed the threshold of 5\,\% for the
+hand-check below and the decision that the hand-check, not the formal
+check, decides which tiers are primary; both came before the tiered
+rerun.
+In kind, the strict results were these: no association held, and the
+gymnasium contrast was withheld for a small cell, so neither the rule
+of ten writers nor the hand-check's rule removed a printed result.
 The rules' details, their tests, the validation and the hand-check
 below were written by another agent, which had no access to any
 outcome.
@@ -5936,20 +5957,36 @@ first: T3 then resolves 43 of the 164 grundskola answers and gives the
 right type for 32 of them (74\,\%), while 78\,\% of them are municipal,
 so it does no better than chance; at the gymnasium it resolves all of
 fewer than five rightly, too few to say anything.
+Most of T3's errors there run one way, a municipal school typed
+independent, and that matters because the answers T3 carries in the
+primary resolution are not a random subset of all answers: they are
+the ones the stricter tiers did not find.
 So unanimity does not protect when the right school is not among the
 candidates, and every resolution by T2 or T3 was judged by hand
 instead, from the answer and the register, by the agent that wrote the
-rules (one judge, a language model, without access to any outcome; for
-37 of the judged rows the judgement rests on its unverified knowledge
-of which district lies in which municipality).
+rules (one judge, a language model, without access to any outcome).
 A tier enters the primary resolution for a school form only if its
 wrong and undecidable judgements are at most 5\,\% of those judged
-there, a threshold fixed by the analysis lead before the hand-check.
+there, a threshold fixed by the analysis lead at 19:41, before the
+hand-check.
 T2 at the grundskola has 4 wrong of 78 (5.13\,\%) and is out,
-narrowly, on two answer texts, one of them repeated over three stages;
+narrowly, on two answer texts, one of them repeated over three stages.
+That count stays exact: it counts judgements of the resolver's
+matches, carries no attribute or outcome of a student, and the
+decision it produced cannot be reported without it.
 T2 at the gymnasium has 0 of 15, T3 at the grundskola 0 of 61 (0 of
 138 in the primary resolution, where T3 takes over T2's answers), T3
 at the gymnasium 0 of 44.
+For 64 of the 268 judged rows, 37 of them within the primary
+resolution, the judgement rests on the judge's unverified knowledge of
+which district lies in which municipality, and all but one of the
+wrong judgements of T2 at the grundskola are among them; so the narrow
+exclusion of T2 at the grundskola hinges on that knowledge.
+A second language model, the analysis's reviewer, re-judged 20
+randomly drawn T3 gymnasium rows from the answer and the register
+candidates listed for it, seeing the first judgement, and would judge
+none of them differently; this does not replace the coder's
+verification.
 An implementation of the same tiers written independently by the
 agent that implements this program never gives a different type for
 an answer both resolve (94, 89, 105 and 92 answers at the four
@@ -5988,6 +6025,37 @@ verdict per contrast and outcome (whether the estimate has the
 primary's sign, where the primary's is printed; whether it holds in
 both versions; or that a group is under ten), with no $n$, estimate,
 interval or $p$-value, and they are outside the family.
+A sensitivity resolution that gives every student the same value as
+the primary one is printed as identical to it; for the gymnasium
+contrast that is the resolution with every accepted tier, since every
+accepted tier is primary at the gymnasium.
+Where the primary association holds and a smaller sensitivity
+resolution does not, it is called not established on that resolution,
+with the share of the primary's students it covers, never a failure
+to replicate: a smaller resolution has less power, and the students it
+leaves out are not a random subset.
+
+\paragraph{What the results cannot show}
+The unresolved students are not shown to be like the resolved ones:
+the missing-data check has little power to show a difference.
+An association of a school type with passing may stand for anything
+that goes with the school type, and none of the following is adjusted
+for, nor is a direction claimed for any of them: the gymnasium
+programme, prior programming, a basår, the route and the age into the
+course, region and municipality, the characteristics of a school that
+the type of its huvudman stands in for without measuring them, and who
+consented and is in the coding sheet.
+The pseudonymous school codes are approximate: the resolver's sibling
+key does not merge units of one school that differ only by a grade
+span, and in one known case it merges two differently typed schools
+with the same stem; so the count of students per school is
+approximate, while the types and the tiers are not affected, and no
+school's outcome is printed.
+Analyses suggested by the reviewer after the results and not run, for
+the report's author to decide: a model adjusted for such
+characteristics; the estimate within the programmes; bounds for the
+unresolved students; a rerun after the coder has verified the types;
+and the contrasts with the other types left out.
 The table of stages gives the counts of the primary resolution only,
 and for the other resolutions the share resolved of those who answered
 in whole per cent, unless those shares could pin a count of one to
@@ -8200,7 +8268,7 @@ def test_primary_tiers_rule_a():
     accepted = {("T2", "gymnasieskola")}
     assert R.primary_tiers(accepted, tally(right=19, wrong=1)) == accepted
     assert R.primary_tiers(accepted, tally(right=19, undecidable=2)) == set()
-    assert R.primary_tiers(accepted, tally(right=74, wrong=4)) == set()
+    assert R.primary_tiers(accepted, tally(right=190, wrong=11)) == set()
     assert R.primary_tiers(accepted, tally(right=20, unjudged=1)) == set()
     assert R.primary_tiers(set(), tally(right=20)) == set()
 
@@ -8269,6 +8337,86 @@ The synonym table and the hand-check are private files in the data
 directory, and the stage stops if either is missing: without them the
 resolution would change silently.
 
+The register is the other input that could change the resolution
+silently: its exports are mirrored in the sibling repository, and a
+new year's export, or a re-download that corrects one, would change
+which names the tiers find.
+The register is public data with no personal data in it, so a list of
+the exports' SHA-256 checksums is tracked beside this file, in the
+format of [[sha256sum]], and the stage stops when a listed export is
+missing or differs, or when an export the resolver would read is not
+listed.
+After a deliberate change to the register, the list is renewed with
+[[sha256sum *.csv]] in the register's directory, and the commit that
+renews it is where the change shows.
+
+The checksums guard the register only; the strict lookup of the
+sibling repository and the resolver are code that could change too.
+So the stage also compares the resolution it computes with the one
+that was validated: the resolver's command line writes its rule
+resolution, the type and the tier of each student's answer at each
+stage, to [[schools/schools-resolution.csv]] in the data directory,
+and the stage stops on any difference with it, whatever its cause.
+It names only the number of differing student-stages, never a student.
+The rule resolution, with every formally accepted tier, is what that
+file holds; the primary and the other sensitivity resolutions are
+reruns of the same tiers on the same answers, so a change in the
+register, the lookup or the tiers shows in it.
+
+Which tiers are primary is decided by the hand-check, a private file
+that nothing above checks: a judgement changed there would move a tier
+into or out of the primary resolution without any other trace.
+So the primary tiers that the hand-check gave, and that the plan
+states (\cref{sec:schools-revised}), are fixed here in tracked code,
+the strict tier aside, which is always used, and the stage stops when
+the hand-check gives any other set, naming the school form and the
+tiers.
+
+<<constants>>=
+PRIMARY_TIERS = frozenset({("T3", "grundskola"), ("T2", "gymnasieskola"),
+                           ("T3", "gymnasieskola")})
+<<functions>>=
+def check_primary(primary, expected):
+    """Stop unless the primary (tier, form) pairs are `expected`."""
+    def tiers(pairs, form):
+        return ", ".join(["T1"] + sorted(tier for tier, other in pairs
+                                         if other == form))
+
+    for form in sorted({form for _, form in set(primary) | set(expected)}):
+        if tiers(primary, form) != tiers(expected, form):
+            sys.exit(f"the hand-check makes {tiers(primary, form)} primary"
+                     f" for {form}, not {tiers(expected, form)} as"
+                     f" validated; stopping")
+@
+
+<<constants>>=
+REGISTER_CHECKSUMS = os.path.join(REPOSITORY, "schools-registers.sha256")
+REGISTER_EXPORT = re.compile(r"(grundskola|gymnasieskola)-.*\.csv")
+<<functions>>=
+def check_registers(directory, checksums):
+    """Stop unless the register exports in `directory` are exactly
+    those listed, with their checksums, in the file `checksums`: the files
+    the resolver reads (`form_paths`), no more and no fewer."""
+    with open(checksums, encoding="utf-8") as listed:
+        expected = {name.strip(): digest
+                    for digest, name in (line.split(maxsplit=1)
+                                         for line in listed if line.strip())}
+    present = {name for name in os.listdir(directory)
+               if REGISTER_EXPORT.fullmatch(name)}
+    for name in sorted(present - set(expected)):
+        sys.exit(f"the register export {name} is not in {checksums};"
+                 f" the school resolution would change, stopping")
+    for name, digest in sorted(expected.items()):
+        path = os.path.join(directory, name)
+        if not os.path.exists(path):
+            sys.exit(f"the register export {name} is missing; stopping")
+        with open(path, "rb") as export:
+            if hashlib.sha256(export.read()).hexdigest() != digest:
+                sys.exit(f"the register export {name} differs from"
+                         f" {checksums}; the school resolution would"
+                         f" change, stopping")
+@
+
 Each stage's answer gets one of five categories, from the primary
 resolution: municipal, independent and other as the resolver types it,
 unresolved for an answer it does not resolve, and no answer for a
@@ -8291,6 +8439,7 @@ SCHOOL_SHEET = os.path.join("raw", "frozen",
                             "quiz-coding-sheet-2026-10-06.csv")
 SCHOOL_SYNONYMS = os.path.join("schools", "synonyms.csv")
 SCHOOL_HANDCHECK = os.path.join("schools", "handcheck.csv")
+SCHOOL_RESOLUTION = os.path.join("schools", "schools-resolution.csv")
 STAGE_KEYS = {"lågstadiet": "low", "mellanstadiet": "middle",
               "högstadiet": "high", "gymnasiet": "gym"}
 SCHOOL_CATEGORIES = ["municipal", "independent", "other", "unresolved",
@@ -8305,15 +8454,40 @@ TEXT_COLUMNS.update([f"school_{key}" for key in STAGE_KEYS.values()]
                     + [f"unit_{key}" for key in STAGE_KEYS.values()]
                     + ["programme"])
 <<functions>>=
-def school_resolutions(data, registers_dir=None):
+def resolution_differences(resolution, path):
+    """Return the number of student-stages whose type or tier in
+    `resolution` differs from the validated resolution file `path`
+    (a student in only one of them differs at every stage)."""
+    def text(value):
+        return "" if value is None else str(value)
+
+    computed = {login.casefold(): {result.stage: (text(result.type),
+                                                  text(result.tier))
+                                   for result in results}
+                for login, results in resolution.items()}
+    validated = {row["login"].strip().casefold(): {
+                     stage: (row[f"type_{stage}"], row[f"tier_{stage}"])
+                     for stage in STAGE_KEYS}
+                 for row in read_rows(path)}
+    return sum(computed.get(login, {}).get(stage)
+               != validated.get(login, {}).get(stage)
+               for login in set(computed) | set(validated)
+               for stage in STAGE_KEYS)
+
+
+def school_resolutions(data, registers_dir=None,
+                       checksums=REGISTER_CHECKSUMS,
+                       expected=PRIMARY_TIERS):
     """Return (resolver module, registers, {name: resolution}, codes).
 
     The resolutions are those of the resolver's command line: the
     primary one and the sensitivity ones of SENSITIVITY, each
     {login: [Resolution per stage]}; the codes are those of the
-    primary resolution's schools.
+    primary resolution's schools.  The register exports must match
+    the list `checksums` (`check_registers`), and the primary tiers
+    must be `expected` (`check_primary`).
     """
-    for name in (SCHOOL_SYNONYMS, SCHOOL_HANDCHECK):
+    for name in (SCHOOL_SYNONYMS, SCHOOL_HANDCHECK, SCHOOL_RESOLUTION):
         if not os.path.exists(os.path.join(data, name)):
             sys.exit(f"no {name} in the data directory; the school"
                      f" resolution would change without it, stopping")
@@ -8321,8 +8495,10 @@ def school_resolutions(data, registers_dir=None):
 
     resolver.TOKEN_SYNONYMS = resolver.read_synonyms(
         os.path.join(data, SCHOOL_SYNONYMS))
-    registers = resolver.load(registers_dir or os.path.join(
-        resolver.VT_DEBUG, "skolenheter"))
+    registers_dir = registers_dir or os.path.join(resolver.VT_DEBUG,
+                                                  "skolenheter")
+    check_registers(registers_dir, checksums)
+    registers = resolver.load(registers_dir)
     students = resolver.read_students(os.path.join(data, SCHOOL_SHEET),
                                       raw_path(data, "consent"))
     rule, _, accepted = resolver.resolve_all(students, registers)
@@ -8330,6 +8506,7 @@ def school_resolutions(data, registers_dir=None):
                                                      SCHOOL_HANDCHECK))
     primary = resolver.primary_tiers(
         accepted, resolver.handcheck_counts(rule, registers, handcheck))
+    check_primary(primary, expected)
     resolutions = {
         "primary": resolver.rerun(students, registers, primary),
         "t1": resolver.rerun(students, registers, set()),
@@ -8338,6 +8515,11 @@ def school_resolutions(data, registers_dir=None):
                                 if pair[0] == "T2"}),
         "all": rule,
     }
+    differing = resolution_differences(
+        resolutions["all"], os.path.join(data, SCHOOL_RESOLUTION))
+    if differing:
+        sys.exit(f"the school resolution differs from the validated one in"
+                 f" {differing} student-stages; stopping")
     codes, _ = resolver.assign_codes(resolutions["primary"], registers)
     return resolver, registers, resolutions, codes
 
@@ -8384,14 +8566,16 @@ def basar_of(answer, answered_other):
     return int(bool(text) and not NOT_TAKEN.match(text))
 
 
-def add_school_variables(data, rows, registers_dir=None):
+def add_school_variables(data, rows, registers_dir=None,
+                         checksums=REGISTER_CHECKSUMS,
+                         expected=PRIMARY_TIERS):
     """Add the school variables to the derived `rows` if the frozen
     sheet is in `data`; return whether it was."""
     path = os.path.join(data, SCHOOL_SHEET)
     if not os.path.exists(path):
         return False
     resolver, registers, resolutions, codes = school_resolutions(
-        data, registers_dir)
+        data, registers_dir, checksums, expected)
     by_login = {name: {login.casefold(): results
                        for login, results in resolution.items()}
                 for name, resolution in resolutions.items()}
@@ -8459,13 +8643,20 @@ INVENTED_GYMNASIUM = (
 
 
 def invented_registers(directory):
-  """Write the invented register exports and return their directory."""
+  """Write the invented register exports, and their checksum list
+  beside the directory as `sha256sum` writes it; return the
+  directory."""
   os.makedirs(directory, exist_ok=True)
+  lines = []
   for name, text in (("grundskola-2020.csv", INVENTED_GRUNDSKOLA),
                      ("gymnasieskola-2023.csv", INVENTED_GYMNASIUM)):
     with open(os.path.join(directory, name), "w",
               encoding="utf-8") as export:
       export.write(text)
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    lines.append(f"{digest}  {name}\n")
+  with open(directory + ".sha256", "w", encoding="utf-8") as listed:
+    listed.writelines(lines)
   return directory
 
 
@@ -8489,13 +8680,26 @@ def school_data(tmp_path, private=True):
       "Okändskolan, Tuttelby", "Aspgymnasiet, Tuttelby",
       "Teknikprogrammet", "Nej"),
     {"login": "stu002"} | sheet_row("", "", "", "")], fields)
+  registers = invented_registers(str(tmp_path / "registers"))
   if private:
     (tmp_path / "schools").mkdir(exist_ok=True)
     (tmp_path / "schools" / "synonyms.csv").write_text(
       "token,replacement\n", encoding="utf-8")
     (tmp_path / "schools" / "handcheck.csv").write_text(
       "stage,answer,tier,judgement\n", encoding="utf-8")
-  return invented_registers(str(tmp_path / "registers"))
+    validate(tmp_path, registers)
+  return registers
+
+
+def validate(tmp_path, registers):
+  """Write the validated resolution as the resolver's command line
+  does, from the invented sheet and register."""
+  import resolve_schools
+  resolve_schools.main([
+    "--sheet", str(tmp_path / "raw" / "frozen"
+                   / "quiz-coding-sheet-2026-10-06.csv"),
+    "--consent", raw_path(str(tmp_path), "consent"),
+    "--registers", registers, "--out-dir", str(tmp_path / "schools")])
 <<test functions>>=
 def test_programme_and_basar_rules():
   assert programme_of("Naturvetenskapsprogrammet.") == "naturvetenskap"
@@ -8513,10 +8717,19 @@ def test_programme_and_basar_rules():
   assert basar_of("Ja", False) is None
 
 
+def invented_school_variables(tmp_path, rows, registers,
+                              expected=frozenset()):
+  """Add the school variables from the invented register, checked
+  against its own checksums and the primary tiers `expected` (none,
+  since the invented sheet is too small for the formal check)."""
+  return add_school_variables(tmp_path, rows, registers,
+                              registers + ".sha256", expected)
+
+
 def test_school_variables_from_the_resolver(tmp_path):
   registers = school_data(tmp_path)
   rows = [{"login": f"stu00{i}"} for i in (1, 2, 3)]
-  assert add_school_variables(tmp_path, rows, registers)
+  assert invented_school_variables(tmp_path, rows, registers)
   first, blank, absent = rows
   assert (first["school_low"], first["school_middle"],
           first["school_high"], first["school_gym"]) == (
@@ -8543,8 +8756,10 @@ def test_the_primary_resolution_uses_the_hand_checked_tiers(
   (tmp_path / "schools" / "handcheck.csv").write_text(
     "stage,answer,tier,judgement\n"
     "lågstadiet,\"Snipsnap, Tuttelby\",T3,right\n", encoding="utf-8")
+  validate(tmp_path, registers)
   derived = [{"login": "stu001"}, {"login": "stu002"}]
-  add_school_variables(tmp_path, derived, registers)
+  invented_school_variables(tmp_path, derived, registers,
+                            {("T3", "grundskola")})
   second = derived[1]
   assert second["school_low"] == "independent"
   assert second["grund_independent"] == 1
@@ -8555,12 +8770,73 @@ def test_the_primary_resolution_uses_the_hand_checked_tiers(
 
 def test_a_missing_private_school_file_stops_derive(tmp_path):
   registers = school_data(tmp_path)
-  for name in ("synonyms.csv", "handcheck.csv"):
+  for name in ("synonyms.csv", "handcheck.csv", "schools-resolution.csv"):
     saved = (tmp_path / "schools" / name).read_text()
     (tmp_path / "schools" / name).unlink()
     with pytest.raises(SystemExit, match=name):
-      add_school_variables(tmp_path, [{"login": "stu001"}], registers)
+      invented_school_variables(tmp_path, [{"login": "stu001"}], registers)
     (tmp_path / "schools" / name).write_text(saved)
+
+
+def test_a_changed_resolution_stops_derive(tmp_path):
+  registers = school_data(tmp_path)
+  path = tmp_path / "schools" / "schools-resolution.csv"
+  rows = read_rows(path)
+  assert rows[0]["type_lågstadiet"] == "kommunal"
+  rows[0]["type_lågstadiet"] = "enskild"
+  rows[0]["tier_gymnasiet"] = "T2"
+  write_rows(path, rows, list(rows[0]))
+  with pytest.raises(SystemExit, match=r"in 2 student-stages") as stop:
+    invented_school_variables(tmp_path, [{"login": "stu001"}], registers)
+  assert "stu00" not in str(stop.value)
+  write_rows(path, rows[1:], list(rows[0]))
+  with pytest.raises(SystemExit, match=r"in 4 student-stages"):
+    invented_school_variables(tmp_path, [{"login": "stu001"}], registers)
+
+
+def test_other_primary_tiers_stop_derive(tmp_path, monkeypatch):
+  import resolve_schools
+  monkeypatch.setattr(resolve_schools, "MIN_JUDGED", 1)
+  registers = school_data(tmp_path)
+  rows = [{"login": "stu001"}]
+  with pytest.raises(SystemExit,
+                     match=r"T1 primary for gymnasieskola, not T1, T2"):
+    invented_school_variables(tmp_path, rows, registers,
+                              {("T2", "gymnasieskola")})
+  sheet = tmp_path / "raw" / "frozen" / "quiz-coding-sheet-2026-10-06.csv"
+  sheet_rows = read_rows(sheet)
+  sheet_rows[1] |= sheet_row("Snipsnap, Tuttelby", "", "", "")
+  write_rows(sheet, sheet_rows, list(sheet_rows[0]))
+  validate(tmp_path, registers)
+  (tmp_path / "schools" / "handcheck.csv").write_text(
+    "stage,answer,tier,judgement\n"
+    "lågstadiet,\"Snipsnap, Tuttelby\",T3,right\n", encoding="utf-8")
+  with pytest.raises(SystemExit,
+                     match=r"T1, T3 primary for grundskola, not T1 ") as stop:
+    invented_school_variables(tmp_path, rows, registers)
+  assert "stu00" not in str(stop.value)
+
+
+def test_a_changed_register_stops_derive(tmp_path):
+  registers = school_data(tmp_path)
+  rows = [{"login": "stu001"}]
+  export = os.path.join(registers, "gymnasieskola-2023.csv")
+  original = open(export, encoding="utf-8").read()
+  with open(export, "a", encoding="utf-8") as changed:
+    changed.write("Lindgymnasiet;20000003;Tuttelby;9991;Enskild;Lind AB\n")
+  with pytest.raises(SystemExit, match="gymnasieskola-2023.csv"):
+    invented_school_variables(tmp_path, rows, registers)
+  open(export, "w", encoding="utf-8").write(original)
+  extra = os.path.join(registers, "grundskola-2021.csv")
+  open(extra, "w", encoding="utf-8").write(INVENTED_GRUNDSKOLA)
+  with pytest.raises(SystemExit, match="grundskola-2021.csv"):
+    invented_school_variables(tmp_path, rows, registers)
+  os.remove(extra)
+  os.remove(os.path.join(registers, "grundskola-2020.csv"))
+  with pytest.raises(SystemExit, match="grundskola-2020.csv"):
+    invented_school_variables(tmp_path, rows, registers)
+  invented_registers(registers)
+  assert invented_school_variables(tmp_path, rows, registers)
 
 
 def test_derive_adds_the_school_variables_only_with_the_sheet(tmp_path):
@@ -8687,16 +8963,46 @@ The sensitivity verdicts are computed like the primary associations,
 each resolution's two register predictors on their own, and printed
 only coarsely: whether the estimate as graded has the primary's sign,
 where the primary's is printed, and whether the association holds in
-both versions; or that a group has fewer than ten writers.
+both versions; or that a group has fewer than ten writers; or that
+the resolution gives every student the primary's value.
+Where the primary association holds and a smaller resolution's does
+not, the verdict says that it is not established on the smaller
+resolution, with the share of the primary's students it covers, in
+tens of per cent.
 
 <<functions>>=
+def sensitivity_text(graded, credited, main, kind):
+    """Return the verdict text of one sensitivity association;
+    `main` is the pair of primary results, or None."""
+    both = holds(graded[kind], credited[kind]).startswith("both")
+    text = "holds in both" if both else "does not hold in both"
+    sign = ""
+    if main and not statistic_withheld(main[0], kind):
+        same = np.sign(graded[kind][0]) == np.sign(main[0][kind][0])
+        sign = "same sign" if same else "opposite sign"
+    main_holds = (main and not main[0]["withheld"]
+                  and holds(main[0][kind], main[1][kind]).startswith("both"))
+    if not both and main_holds and graded["n"] < main[0]["n"]:
+        share = 10 * round(10 * graded["n"] / main[0]["n"])
+        return ("not established on the smaller resolution (about"
+                f" {share} per cent of the primary's students"
+                + (f"; {sign})" if sign else ")"))
+    return (f"{sign} as the primary; " if sign else "") + text
+
+
 def sensitivity_verdicts(df, primary):
-    """Return {(predictor, resolution): {kind: verdict text}}."""
+    """Return {(predictor, resolution): {kind: verdict text}}; `primary`
+    is the pair of the primary results as graded and credited."""
     wrote = df[df["pass"].notna()]
     verdicts = {}
     for name in REGISTER_PREDICTORS:
         for resolution in SENSITIVITY:
             column = f"{name}_{resolution}"
+            if column in df and df[column].equals(df[name]):
+                verdicts[(name, resolution)] = {
+                    kind: "identical to the primary"
+                    for kind in ("pass", "total")}
+                continue
             if column not in df or not contrast_testable(wrote, column):
                 verdicts[(name, resolution)] = {
                     kind: "not tested, a group under ten"
@@ -8705,18 +9011,11 @@ def sensitivity_verdicts(df, primary):
             graded, credited = (
                 bivariate(df, suffix, [(column, "school", 0)])[column]
                 for suffix in VERSIONS)
-            texts = {}
-            for kind in ("pass", "total"):
-                both = holds(graded[kind], credited[kind]).startswith("both")
-                text = "holds in both" if both else "does not hold in both"
-                main = primary.get(name)
-                if main and not statistic_withheld(main, kind):
-                    same = (np.sign(graded[kind][0])
-                            == np.sign(main[kind][0]))
-                    text = (("same sign" if same else "opposite sign")
-                            + " as the primary; " + text)
-                texts[kind] = text
-            verdicts[(name, resolution)] = texts
+            main = ((primary[0][name], primary[1][name])
+                    if name in primary[0] else None)
+            verdicts[(name, resolution)] = {
+                kind: sensitivity_text(graded, credited, main, kind)
+                for kind in ("pass", "total")}
     return verdicts
 
 
@@ -8772,7 +9071,21 @@ def single_schools(wrote):
 The table function puts the pieces together.
 Every count of students it prints has passed through
 [[suppressed_counts]], [[n_text]], [[count_text]] or the missing-data
-rows, so the rules for small counts are those of the other tables.
+rows, so the rules for small counts are those of the other tables, with
+one exception.
+The rule that prints an instrument's $n$ as a block of five where few
+students lack it guards against subtracting a count of the writers
+from a count over all consenting students; no table prints a school
+predictor's count over all consenting students, so there is nothing
+to subtract from, and the association tables print a school
+predictor's $n$ as the exact count of writers (hidden only where the
+writers without it number one to four).
+That makes them consistent with the programme and basår table, which
+prints the writers in each category and so gives that $n$ by addition:
+a block of five there would hide nothing.
+The missing-data check keeps the instrument table's rule, under which
+its basår row was run and withheld; its counts, too, follow from the
+programme and basår table, but printing its test would add a result.
 
 <<functions>>=
 def schools_table(df, out):
@@ -8832,6 +9145,8 @@ def schools_table(df, out):
     results = {}
     for suffix in VERSIONS:
         results[suffix] = bivariate(df, suffix, tested) if tested else {}
+        for result in results[suffix].values():
+            result["ranged"] = False
         write_table(
             path,
             f"The school contrasts with at least ten writers in each"
@@ -8860,8 +9175,7 @@ def schools_table(df, out):
             columns="lrr",
             mode="a",
         )
-    primary = results[""]
-    verdicts = sensitivity_verdicts(df, primary)
+    verdicts = sensitivity_verdicts(df, (results[""], results["_q20"]))
     write_table(
         path,
         "The register contrasts under the sensitivity resolutions,"
@@ -8869,7 +9183,11 @@ def schools_table(df, out):
         " figures beside the primary ones could be subtracted: whether"
         " the estimate as graded has the primary's sign (where the"
         " primary's is printed) and whether the association holds in"
-        " both outcome versions.",
+        " both outcome versions; where the primary holds and a smaller"
+        " resolution does not, that it is not established on it, with"
+        " the share of the primary's students it covers.  A resolution"
+        " that gives every student the primary's value is identical to"
+        " the primary.",
         "tab:patterns-schools-sensitivity",
         ["Predictor", "Resolution", "Pass", "Right"],
         [[tex_escape(name), SENSITIVITY[resolution],
@@ -8895,8 +9213,37 @@ def schools_table(df, out):
 @
 
 The summary repeats the tables in plain text, with the same lines for
-the associations as the bivariate section above.
+the associations as the bivariate section above, and ends with the
+limits of \cref{sec:schools-revised}, so that a reader of the results
+alone does not take an association for an effect of the school type,
+nor the missing-data rows for a sign that the unresolved students are
+like the resolved ones.
 
+<<constants>>=
+SCHOOL_LIMITS = [
+    "Limits (see the section on the revised resolution):",
+    "- A sensitivity verdict 'not established on the smaller resolution'"
+    " means the association was not established there, on fewer"
+    " students, with the sign given; it is not a failure to replicate.",
+    "- The missing-data rows have little power: they do not show that"
+    " the unresolved students are like the resolved ones.",
+    "- Possible confounders, none adjusted for and no direction claimed:"
+    " the programme, prior programming, basår, the route and age into the"
+    " course, region and municipality, the school characteristics the"
+    " principal type stands in for without measuring them, consent and"
+    " coverage by the coding sheet.",
+    "- The pseudonymous school codes are approximate (the sibling key"
+    " does not merge units of one school that differ only by a grade"
+    " span, and merges two differently typed schools with the same stem"
+    " in one known case), so the count of students per school is"
+    " approximate; types and tiers are not affected, and no school's"
+    " outcome is printed.",
+    "- Not run, for the author to decide (suggested by the reviewer after"
+    " the results): a model adjusted for such characteristics, the"
+    " estimate within programmes, bounds for the unresolved students, a"
+    " rerun after the coder's verification, the contrasts without"
+    " 'other'.",
+]
 <<functions>>=
 def school_summary(stage_rows, item_rows, results, sizes, verdicts,
                    missing, singles, absent, pinned):
@@ -8943,6 +9290,7 @@ def school_summary(stage_rows, item_rows, results, sizes, verdicts,
               " versions):"]
     lines += [f"- {stage}: {n} ({open_})"
               for stage, (n, open_) in singles.items()]
+    lines += ["", *SCHOOL_LIMITS]
     return "\n".join(lines) + "\n"
 @
 
@@ -8958,11 +9306,40 @@ stage reads it: the file holds its tables, the stage counts are the
 cohort's, a contrast with a group under ten is not tested and shows
 only its group sizes, the marks are those of the third family's
 $q$-values computed among the tested rows alone, no exact $q$-value is
-printed, the sensitivity table holds verdicts and no number, no count
+printed, a school predictor's $n$ is the exact count of writers even
+where few of the other students lack it, the sensitivity table holds
+verdicts with no estimate, interval or $p$-value, a resolution that equals the primary one is
+printed as identical, no count
 of one to four is printed in the count tables, and no output holds a
 login or a school's pseudonymous code.
 
+The wording of a sensitivity verdict is checked on invented results:
+a smaller resolution that misses an association the primary holds is
+\enquote{not established} with its share of the primary's students,
+not a failure; one that holds says so with the primary's sign; and a
+primary withheld for a small cell gives no sign and no
+\enquote{not established}, which would tell that it holds.
+
 <<test functions>>=
+def test_sensitivity_text_wording():
+  def result(n, low, high, withheld=False):
+    return {"n": n, "withheld": withheld,
+            "pass": (0.2, low, high, 0.01), "total": (0.2, low, high, 0.01)}
+  primary = (result(130, 0.05, 0.4), result(130, 0.05, 0.4))
+  smaller = result(66, -0.1, 0.5)
+  assert sensitivity_text(smaller, smaller, primary, "pass") == (
+    "not established on the smaller resolution (about 50 per cent of the"
+    " primary's students; same sign)")
+  holding = result(66, 0.1, 0.5)
+  assert sensitivity_text(holding, holding, primary, "pass") == (
+    "same sign as the primary; holds in both")
+  hidden = (result(130, 0.05, 0.4, withheld=True),) * 2
+  assert sensitivity_text(smaller, smaller, hidden, "pass") == (
+    "does not hold in both")
+  assert sensitivity_text(smaller, smaller, None, "pass") == (
+    "does not hold in both")
+
+
 def test_shares_pin_a_small_difference():
   stages = list(STAGE_KEYS)
   shares = {"primary": {s: (90, 100) for s in stages}}
@@ -8981,15 +9358,15 @@ def test_shares_pin_a_small_difference():
 
 def test_schools_table_end_to_end(tmp_path, monkeypatch):
   monkeypatch.setattr(exam_patterns, "BOOTSTRAP", 50)
-  n = 60
+  n = 90
   rng = np.random.default_rng(9)
-  graded = [1.0, 0.0] * 25 + [None] * 10
+  graded = [1.0, 0.0] * 38 + [None] * 14
   df = pd.DataFrame({
     "login": [f"stu{i:03d}" for i in range(n)],
     "pass": graded, "pass_q20": graded,
     "total_right": [x * 10 + 5 if x is not None else None
                     for x in graded],
-    "school_sheet": [1.0] * 57 + [None] * 3})
+    "school_sheet": [1.0] * (n - 2) + [None] * 2})
   df["total_right_q20"] = df["total_right"]
   for key in STAGE_KEYS.values():
     df[f"school_{key}"] = rng.choice(
@@ -9004,13 +9381,15 @@ def test_schools_table_end_to_end(tmp_path, monkeypatch):
   df["gym_independent"] = df["school_gym"].map(
     {"independent": 1.0, "municipal": 0.0})
   df["grund_independent"] = rng.integers(0, 2, n).astype(float)
+  df.loc[[80, 81], "grund_independent"] = None
   for name in SENSITIVITY:
     df[f"gym_independent_{name}"] = df["gym_independent"]
     df[f"grund_independent_{name}"] = df["grund_independent"]
+  df.loc[::3, "grund_independent_t1"] = None
   df["programme"] = rng.choice(["teknik", "naturvetenskap", "other"], n)
   df["teknik_programme"] = df["programme"].map(
     {"teknik": 1.0, "naturvetenskap": 0.0})
-  df["basar"] = [1.0] * 6 + [0.0] * 54
+  df["basar"] = [1.0] * 6 + [0.0] * 84
   df.to_csv(tmp_path / "analysis.csv", index=False)
   df = load_analysis(tmp_path)
   text = schools_table(df, str(tmp_path))
@@ -9021,7 +9400,7 @@ def test_schools_table_end_to_end(tmp_path, monkeypatch):
     if len(cells) == 7 and cells[0] in STAGE_KEYS:
       stage_lines += 1
       assert not any(c in ("1", "2", "3", "4") for c in cells[1:])
-      assert cells[6] == "50"
+      assert cells[6] == "76"
       municipal = int((df[df["pass"].notna()][
         f"school_{STAGE_KEYS[cells[0]]}"] == "municipal").sum())
       assert cells[1] in (str(municipal), "---")
@@ -9039,11 +9418,13 @@ def test_schools_table_end_to_end(tmp_path, monkeypatch):
                            method="fdr_bh")[1]
   graded_table = tex.split("tab:patterns-schools}")[1].split(
     "\\end{table}")[0]
-  printed = {}
+  printed, sizes = {}, {}
   for line in graded_table.splitlines():
     cells = [c.strip() for c in line.rstrip(" \\\\").split("&")]
     if len(cells) == 11 and cells[0] != "Predictor":
       printed[cells[0].replace("\\_", "_")] = cells[6]
+      sizes[cells[0].replace("\\_", "_")] = cells[2]
+  assert sizes["grund_independent"] == "76"
   assert set(printed) == {name for name, h, s in tested}
   for name, q in zip(names, expected):
     if not statistic_withheld(alone[name], "pass"):
@@ -9052,13 +9433,19 @@ def test_schools_table_end_to_end(tmp_path, monkeypatch):
   sensitivity = tex.split("tab:patterns-schools-sensitivity}")[1].split(
     "\\end{table}")[0]
   assert not re.search(r"\d\.\d", sensitivity.split("\\midrule")[1])
-  primary_grund = alone["grund_independent"]
+  rows = {}
   for line in sensitivity.splitlines():
-    if line.strip().startswith("grund"):
-      cells = [c.strip() for c in line.rstrip(" \\\\").split("&")]
-      assert cells[2].endswith(("holds in both", "does not hold in both"))
-      if not statistic_withheld(primary_grund, "pass"):
-        assert cells[2].startswith("same sign")
+    cells = [c.strip() for c in line.rstrip(" \\\\").split("&")]
+    if cells[0].startswith(("grund", "gym")):
+      rows[(cells[0].replace("\\_", "_"), cells[1])] = cells[2:]
+  assert rows[("gym_independent", "every accepted tier")] == [
+    "identical to the primary"] * 2
+  assert rows[("grund_independent", "T1 and T2")] == [
+    "identical to the primary"] * 2
+  t1 = rows[("grund_independent", "T1 only")]
+  assert all(text.endswith(("holds in both", "does not hold in both"))
+             or text.startswith("not established on the smaller")
+             for text in t1)
   wrote = df[df["pass"].notna()]
   gym_units = wrote["unit_gym"].value_counts()
   assert f"- gymnasiet: {int((gym_units >= 5).sum())} (" in text
