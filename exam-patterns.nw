@@ -671,6 +671,18 @@ prints.
   originals, and copies made while they were public are outside the
   author's control.
   The work of 1 December 2026 is one commit, cited here by its date.
+\item[An addition: school background] Added on 1 December 2026, after
+  the results of the first two families had been seen, at the report's
+  author's request (\cref{sec:schools}).
+  Its analysis was fixed in commit 078b346, before any school variable
+  was joined with an outcome, and implemented afterwards the same day,
+  with one change found then: its $q$-values print only as marks in
+  both versions, since in a family of four the exact ones would show a
+  withheld test's $p$-value.
+  It is exploratory throughout, its tests form a third family of their
+  own, so no $q$-value of the other two moves, and it rests on the
+  register's suggestions, which the sibling study's coder has not yet
+  verified and which leave most gymnasium answers unresolved.
 \end{description}
 
 \section{The program as a whole}
@@ -740,6 +752,7 @@ import argparse
 import contextlib
 import csv
 import datetime
+import hashlib
 import io
 import itertools
 import json
@@ -2372,6 +2385,7 @@ def derive(data):
             sys.exit("the gradebook history and the frozen snapshot"
                      " disagree on who passed a terminal task by the"
                      " exam; stopping")
+    add_school_variables(data, rows)
     fieldnames = list(dict.fromkeys(key for row in rows for key in row))
     write_rows(os.path.join(data, "analysis.csv"), rows, fieldnames)
     print(f"analysis.csv: {len(rows)} students")
@@ -2712,8 +2726,10 @@ One helper writes the float; the callers pass the rows already as
 text.
 
 <<functions>>=
-def write_table(path, caption, label, header, rows, columns=None):
-    """Write a LaTeX table float with a booktabs tabular to `path`."""
+def write_table(path, caption, label, header, rows, columns=None,
+                mode="w"):
+    """Write a LaTeX table float with a booktabs tabular to `path`;
+    `mode` "a" appends it to the file instead."""
     columns = columns or "l" + "r" * (len(header) - 1)
     lines = ["\\begin{table}", f"  \\caption{{{caption}}}",
              f"  \\label{{{label}}}", "  \\centering", "  \\small",
@@ -2725,7 +2741,7 @@ def write_table(path, caption, label, header, rows, columns=None):
         else:
             lines.append("    " + " & ".join(str(c) for c in row) + " \\\\")
     lines += ["    \\bottomrule", "  \\end{tabular}", "\\end{table}", ""]
-    with open(path, "w", encoding="utf-8") as outfile:
+    with open(path, mode, encoding="utf-8") as outfile:
         outfile.write("\n".join(lines))
 
 
@@ -3779,8 +3795,10 @@ def q_mark(value, tex=True):
     return "below .05" if value < 0.05 else "not below .05"
 
 
-def bivariate_table(results, df, suffix, out):
-    """Write bivariate<suffix>.tex from `bivariate` results."""
+def bivariate_rows(results, suffix, marks=False):
+    """Return the printed rows of a bivariate table for version `suffix`:
+    with question 20 credited, or with `marks`, a q-value prints only as
+    its mark."""
     rows = []
     for name, r in results.items():
         cells = [tex_escape(name), r["hypothesis"], n_text(r)]
@@ -3789,11 +3807,17 @@ def bivariate_table(results, df, suffix, out):
             measure = r["measure"] if kind == "pass" else "$\\rho$"
             q = (float("nan") if statistic_withheld(r, kind)
                  else r.get(f"q_{kind}", float("nan")))
-            q_cell = q_mark(q) if suffix else p_text(q)
+            q_cell = q_mark(q) if suffix or marks else p_text(q)
             cells += [measure if not math.isnan(effect) else "---",
                       f"{number(effect)} [{number(low)}, {number(high)}]",
                       p_text(p), q_cell]
         rows.append(cells)
+    return rows
+
+
+def bivariate_table(results, df, suffix, out):
+    """Write bivariate<suffix>.tex from `bivariate` results."""
+    rows = bivariate_rows(results, suffix)
     write_table(
         os.path.join(out, f"bivariate{suffix or '_graded'}.tex"),
         f"Bivariate associations of each predictor with the exam outcome"
@@ -4505,17 +4529,19 @@ MISSING_CHECKS = [("Background quiz", "programmed_before"),
                   ("Practice exam 3, first attempt", "ep3_first_right"),
                   ("Terminal pre-quiz, either room", "terminal_pre_any")]
 <<functions>>=
-def missing_table(df, out):
-    """Write missing.tex and return the rows of numbers per instrument."""
+def missing_rows(df, checks):
+    """Return (numbers per (label, version), printed rows) of the check
+    whether the writers missing each column of `checks` pass at a
+    different rate."""
     result = {}
     rows = []
     flags = pd.DataFrame({column: df[column].notna().astype(float)
-                          for _, column in MISSING_CHECKS if column in df})
+                          for _, column in checks if column in df})
     for suffix in VERSIONS:
         flags[f"pass{suffix}"] = df[f"pass{suffix}"]
     for suffix, version in VERSIONS.items():
         wrote = df[df[f"pass{suffix}"].notna()]
-        for label, column in MISSING_CHECKS:
+        for label, column in checks:
             have = wrote[column].notna().astype(int)
             withheld = small_rest(int(df[column].notna().sum()), len(df),
                                   int(have.sum()), len(have))
@@ -4536,6 +4562,12 @@ def missing_table(df, out):
             result[(label, suffix)] = (*counts, effect, p)
             rows.append([label, version, *counts, number(effect),
                          p_text(p)])
+    return result, rows
+
+
+def missing_table(df, out):
+    """Write missing.tex and return the rows of numbers per instrument."""
+    result, rows = missing_rows(df, MISSING_CHECKS)
     write_table(
         os.path.join(out, "missing.tex"),
         "Do the students missing an instrument pass at a different rate?"
@@ -4701,7 +4733,7 @@ def verdict(graded, credited, kind):
             result += "; not robust to multiplicity"
         else:
             result += ", robust to multiplicity"
-        if graded["hypothesis"] in ("expl.", "add.", "sens."):
+        if graded["hypothesis"] in ("expl.", "add.", "sens.", "school"):
             result += " (exploratory)"
     return result
 
@@ -4750,9 +4782,10 @@ def untested(result):
     return math.isnan(result["pass"][3]) and math.isnan(result["total"][3])
 
 
-def bivariate_line(name, graded, credited):
+def bivariate_line(name, graded, credited, marks=False):
     """Return the summary's line for one predictor, from its results as
-    graded and with question 20 credited."""
+    graded and with question 20 credited; with `marks` the graded q-value
+    too prints only as its mark."""
     head = (f"- {graded['hypothesis']} {name}"
             f" (n={plain(n_text(graded))}):")
     if untested(graded) and untested(credited):
@@ -4770,8 +4803,10 @@ def bivariate_line(name, graded, credited):
                  f" {q_mark(credited.get(f'q_{kind}', float('nan')), False)}")
         label_text = (coarse_verdict(graded, credited, kind) if hidden_side
                       else verdict(graded, credited, kind))
+        graded_q = (q_mark(graded.get(f"q_{kind}", float("nan")), False)
+                    if marks else q_text(graded, kind))
         parts.append(
-            f"{label} {effect_text(graded[kind])} q {q_text(graded, kind)}"
+            f"{label} {effect_text(graded[kind])} q {graded_q}"
             f" / Q20 {shown} -> {label_text}")
     return head + " " + "; ".join(parts)
 
@@ -4985,12 +5020,15 @@ and the statuses to numbers, and writes the tables and the summary.
 The descriptives, the bivariate tables and the models are computed for
 both outcome versions.
 
+<<constants>>=
+TEXT_COLUMNS = {"login", "status", "status_q20"}
 <<functions>>=
 def load_analysis(data):
-    """Return analysis.csv as a DataFrame with numeric columns."""
+    """Return analysis.csv as a DataFrame with numeric columns, all but
+    those of TEXT_COLUMNS."""
     df = pd.read_csv(os.path.join(data, "analysis.csv"), dtype=str)
     for column in df.columns:
-        if column not in ("login", "status", "status_q20"):
+        if column not in TEXT_COLUMNS:
             df[column] = pd.to_numeric(df[column], errors="coerce")
     return df
 
@@ -5017,6 +5055,8 @@ def analyse(data):
                    within, alpha, missing)
     if "terminal_pre_where" in df and df["terminal_pre_where"].notna().any():
         text += terminal_table(df, out)
+    if "school_gym" in df:
+        text += schools_table(df, out)
     with open(os.path.join(out, "results.md"), "w") as outfile:
         outfile.write(text)
     print(f"wrote the tables and results.md to {out}")
@@ -5837,6 +5877,549 @@ directory.
   the students without it are compared with those with it on passing,
   the way the missing-data table does (\cref{sec:analysis}).
 \end{description}
+
+\subsection{Deriving the school variables}
+
+The derive stage adds the school variables when the frozen sheet is in
+the data directory, and leaves them out otherwise, so that the tests
+and a data directory without it are unaffected.
+The sibling's lookup is used as it stands: its [[suggest]] says for
+each answer which token it found and how (matched, abroad, ambiguous,
+unmatched, blank), and its own normalising functions give the key a
+matched answer was found under.
+Loading the register prints a warning, naming the school, for a group
+of units that disagree about their huvudman; that output goes to a log
+in the data directory, never to the terminal.
+
+Each stage's answer gets one of five categories for the descriptive
+table: municipal and independent for an answer the register resolves
+to kommunal or enskild; other for one it resolves to anything else
+(abroad, region, state); not found for one it does not find or finds
+ambiguous; and no answer for a blank one, or for a student who is not
+in the sheet at all.
+Folding the students absent from the sheet into no answer keeps their
+number, which is small among the writers, from showing as the
+difference between a stage's total and the number who wrote; their
+number among all consenting students is reported on its own.
+The stages get short ASCII names in the table's columns, and the
+categories, the codes and the programme stay text when the analyse
+stage reads the table back ([[TEXT_COLUMNS]]).
+
+<<constants>>=
+SCHOOL_SHEET = os.path.join("raw", "frozen",
+                            "quiz-coding-sheet-2026-10-06.csv")
+STAGE_KEYS = {"lågstadiet": "low", "mellanstadiet": "middle",
+              "högstadiet": "high", "gymnasiet": "gym"}
+RESOLUTIONS = ["municipal", "independent", "other", "not found",
+               "no answer"]
+PROGRAMME_ITEM = "Gymnasieprogram"
+BASAR_ITEM = "Basår"
+TEXT_COLUMNS.update([f"school_{key}" for key in STAGE_KEYS.values()]
+                    + [f"unit_{key}" for key in STAGE_KEYS.values()]
+                    + ["programme"])
+<<functions>>=
+def resolution(token, how):
+    """Return the descriptive category of one looked-up school answer."""
+    if how == "blank":
+        return "no answer"
+    if how in ("unmatched", "ambiguous"):
+        return "not found"
+    if how == "matched" and token == "kommunal":
+        return "municipal"
+    if how == "matched" and token == "enskild":
+        return "independent"
+    return "other"
+
+
+def school_code(key):
+    """Return a pseudonymous code for a school's lookup key."""
+    digest = hashlib.sha256(repr(key).encode("utf-8")).hexdigest()
+    return "u" + digest[:10]
+@
+
+The predictors follow the definitions above.
+The keyword rule is written as three patterns, so that the rule in the
+text and the code can be read against each other.
+
+<<constants>>=
+TEKNIK_WORD = re.compile(r"\bteknik")
+NATUR_WORD = re.compile(r"\bnatur")
+OTHER_PROGRAMME = re.compile(
+    r"industri|sam|ekonomi|entrepren|\bel-|energi|business"
+    r"|baccalaureate|economics")
+NOT_TAKEN = re.compile(r"(no|nej|i did not)\b")
+<<functions>>=
+def programme_of(answer):
+    """Return 'teknik', 'naturvetenskap', 'other' or None (blank)."""
+    text = " ".join((answer or "").lower().split())
+    if not text:
+        return None
+    teknik, natur = TEKNIK_WORD.search(text), NATUR_WORD.search(text)
+    if OTHER_PROGRAMME.search(text):
+        return "other"
+    if teknik and not natur:
+        return "teknik"
+    if natur and not teknik:
+        return "naturvetenskap"
+    return "other"
+
+
+def basar_of(answer, answered_other):
+    """Return 1 if a basår was taken, 0 if not, None if undefined."""
+    if not answered_other:
+        return None
+    text = " ".join((answer or "").lower().split())
+    return int(bool(text) and not NOT_TAKEN.match(text))
+
+
+def school_variables(sheet_row, lookup, registers):
+    """Return the school variables of one student (`sheet_row` None
+    for a student absent from the sheet)."""
+    row = {"school_sheet": 1 if sheet_row is not None else None}
+    resolved = {}
+    for stage, item in zip(lookup.SCHOOL_STAGES, lookup.STAGE_ITEMS):
+        key = STAGE_KEYS[stage]
+        answer = (sheet_row or {}).get(item, "")
+        token, how = lookup.suggest(answer, registers[stage][0])
+        resolved[key] = resolution(token, how)
+        row[f"school_{key}"] = resolved[key]
+        school, place = lookup.parse_answer(answer)
+        row[f"unit_{key}"] = (school_code(
+            (lookup.normalize_school(school),
+             lookup.normalize_kommun(place)))
+            if how == "matched" else None)
+    row["gym_independent"] = {"independent": 1, "municipal": 0}.get(
+        resolved["gym"])
+    grund = [resolved[k] for k in ("low", "middle", "high")
+             if resolved[k] in ("municipal", "independent")]
+    row["grund_independent"] = (int("independent" in grund) if grund
+                                else None)
+    programme = programme_of((sheet_row or {}).get(PROGRAMME_ITEM))
+    row["programme"] = programme
+    row["teknik_programme"] = {"teknik": 1, "naturvetenskap": 0}.get(
+        programme)
+    answered_other = sheet_row is not None and (
+        any((sheet_row.get(item) or "").strip()
+            for item in lookup.STAGE_ITEMS) or programme is not None)
+    row["basar"] = basar_of((sheet_row or {}).get(BASAR_ITEM),
+                            answered_other)
+    return row
+
+
+def school_lookup(directory=None):
+    """Return the sibling's lookup module, its registers and the
+    warnings loading them printed, as text."""
+    lookup = sibling("lookup_schools")
+    base = os.path.abspath(os.environ.get("VT_DEBUG") or DEFAULT_VT_DEBUG)
+    warnings = io.StringIO()
+    with contextlib.redirect_stdout(warnings):
+        registers = lookup.load_registers(
+            directory or os.path.join(base, lookup.REGISTER_DIRECTORY))
+    return lookup, registers, warnings.getvalue()
+
+
+def add_school_variables(data, rows, directory=None):
+    """Add the school variables to the derived `rows` if the frozen
+    sheet is in `data`; return whether it was."""
+    path = os.path.join(data, SCHOOL_SHEET)
+    if not os.path.exists(path):
+        return False
+    lookup, registers, warnings = school_lookup(directory)
+    with open(os.path.join(data, "school-lookup.log"), "w") as log:
+        log.write(warnings)
+    sheet = {r["login"]: r for r in read_rows(path)}
+    for row in rows:
+        row |= school_variables(sheet.get(row["login"]), lookup,
+                                registers)
+    print(f"school sheet: {sum(r['school_sheet'] == 1 for r in rows)}"
+          f" of {len(rows)} consenting students in it")
+    return True
+@
+
+The derivation is checked on invented schools, in an invented register
+written as the sibling's fixtures write theirs.
+Every category is reached: a municipal and an independent school, a
+school abroad, one the register does not have, a blank answer, and a
+student absent from the sheet; and the programme and basår rules are
+checked on the spellings the rule is meant to cover.
+
+<<test helpers>>=
+INVENTED_REGISTER = (
+  "﻿Statistik\n\nGrundskola\nValt läsår: 2020/21\n\n"
+  "Skola;Skol-enhetskod;Skolkommun;Kommun-kod;Typ av huvudman;Huvudman\n"
+  "Ekbacksskolan;10000001;Tuttelby;9991;Kommunal;Tuttelby kommun\n"
+  "Snipsnapskolan;10000002;Tuttelby;9991;Enskild;Snipsnap AB\n"
+)
+INVENTED_GYMNASIUM = (
+  "﻿Statistik\n\nGymnasieskola\nValt läsår: 2023/24\n\n\n"
+  "Skola;Skol-enhetskod;Skolkommun;Kommun-kod;Typ av huvudman;Huvudman\n"
+  "Björkgymnasiet;20000001;Tuttelby;9991;Kommunal;Tuttelby kommun\n"
+  "Aspgymnasiet;20000002;Tuttelby;9991;Enskild;Asp AB\n"
+)
+
+
+def invented_registers(directory):
+  """Write the invented register exports and return their directory."""
+  os.makedirs(directory, exist_ok=True)
+  for name, text in (("grundskola-2020.csv", INVENTED_REGISTER),
+                     ("gymnasieskola-2023.csv", INVENTED_GYMNASIUM)):
+    with open(os.path.join(directory, name), "w",
+              encoding="utf-8") as export:
+      export.write(text)
+  return directory
+
+
+def sheet_row(low, middle, high, gym, programme="", basar=""):
+  """Return a coding-sheet row of an invented student."""
+  return {"School: lågstadiet": low, "School: mellanstadiet": middle,
+          "School: högstadiet": high, "School: gymnasiet": gym,
+          "Gymnasieprogram": programme, "Basår": basar}
+<<test functions>>=
+def test_programme_and_basar_rules():
+  assert programme_of("Naturvetenskapsprogrammet.") == "naturvetenskap"
+  assert programme_of("teknikprogramet") == "teknik"
+  assert programme_of("Teknikvetenskapliga programmet") == "teknik"
+  assert programme_of("industriteknik") == "other"
+  assert programme_of("natur-sam") == "other"
+  assert programme_of("teknik en termin, sedan natur") == "other"
+  assert programme_of("Ekonomiprogrammet") == "other"
+  assert programme_of("  ") is None
+  assert basar_of("Tekniskt basår", True) == 1
+  assert basar_of("teknisk bastermin", True) == 1
+  assert basar_of("No but I took a gap year", True) == 0
+  assert basar_of("Nej", True) == 0 and basar_of("", True) == 0
+  assert basar_of("Ja", False) is None
+
+
+def test_school_variables_reach_every_category(tmp_path):
+  lookup, registers, _ = school_lookup(
+    invented_registers(str(tmp_path / "registers")))
+  row = school_variables(
+    sheet_row("Ekbacksskolan, Tuttelby", "Snipsnapskolan, Tuttelby",
+              "Okändskolan, Tuttelby", "Aspgymnasiet, Tuttelby kommun",
+              "Teknikprogrammet", "Nej"), lookup, registers)
+  assert (row["school_low"], row["school_middle"], row["school_high"],
+          row["school_gym"]) == ("municipal", "independent", "not found",
+                                 "independent")
+  assert row["gym_independent"] == 1 and row["grund_independent"] == 1
+  assert row["teknik_programme"] == 1 and row["basar"] == 0
+  assert row["unit_low"].startswith("u") and row["unit_high"] is None
+  abroad = school_variables(
+    sheet_row("Skola, Finland", "", "Ekbacksskolan, Tuttelby",
+              "Björkgymnasiet, Tuttelby", "Naturvetenskap"),
+    lookup, registers)
+  assert (abroad["school_low"], abroad["school_middle"]) == (
+    "other", "no answer")
+  assert abroad["gym_independent"] == 0
+  assert abroad["grund_independent"] == 0
+  assert abroad["teknik_programme"] == 0 and abroad["basar"] == 0
+  absent = school_variables(None, lookup, registers)
+  assert absent["school_sheet"] is None
+  assert absent["school_gym"] == "no answer"
+  assert absent["basar"] is None and absent["grund_independent"] is None
+
+
+def test_derive_adds_the_school_variables_only_with_the_sheet(tmp_path):
+  synthetic_raw(tmp_path, ["stu001", "stu002"], ["stu001", "stu002"])
+  rows = derive(tmp_path)
+  assert "school_gym" not in rows[0]
+  frozen = tmp_path / "raw" / "frozen"
+  frozen.mkdir()
+  fields = ["login", *sheet_row("", "", "", "")]
+  write_rows(frozen / "quiz-coding-sheet-2026-10-06.csv",
+             [{"login": "stu001"}
+              | sheet_row("", "", "", "Aspgymnasiet, Tuttelby")], fields)
+  rows = []
+  for login in ("stu001", "stu002"):
+    rows.append({"login": login})
+  assert add_school_variables(
+    tmp_path, rows, invented_registers(str(tmp_path / "registers")))
+  assert rows[0]["gym_independent"] == 1
+  assert rows[1]["school_sheet"] is None
+  assert (tmp_path / "school-lookup.log").exists()
+@
+
+\subsection{The school tables}
+
+The analyse stage writes [[schools.tex]], four tables in one file, and
+a section of [[results.md]].
+The first two count the writers by the category of each stage's
+answer, and by programme and basår, with the rules for small counts of
+every other count table: a row's total is printed, so a count of one
+to four is hidden and, where needed, a larger one beside it.
+The third and fourth are the associations, one per outcome version,
+computed by [[bivariate]] over the four school predictors alone, so
+that their $q$-values form the third family and leave the others'
+untouched, and printed by the same rows as the bivariate tables,
+marks and withholding across versions included.
+Here the $q$-values print only as marks in the version as graded too,
+which departs from the plan's \enquote{exactly as the bivariate
+analysis}: in a family of four, a withheld test's $p$-value shows
+through the others' exact $q$-values (with four tests, a printed $q$
+is one of at most four multiples of the family's $p$-values), and
+together with the missing-data check's rates it could give the
+withheld small cell back, the channel of \cref{sec:versions} on the
+side as graded.
+The missingness check follows, the missing-data table's own rows, for
+each predictor and for being in the sheet at all; and the number of
+schools with five writers or more, per stage, closes it.
+
+<<constants>>=
+SCHOOL_PREDICTORS = [("gym_independent", "school", 0),
+                     ("grund_independent", "school", 0),
+                     ("teknik_programme", "school", 0),
+                     ("basar", "school", 0)]
+SCHOOL_MISSING_CHECKS = [("In the school sheet", "school_sheet"),
+                         ("Gymnasium huvudman", "gym_independent"),
+                         ("Grundskola huvudman", "grund_independent"),
+                         ("Teknik or naturvetenskap", "teknik_programme"),
+                         ("Basår defined", "basar")]
+PROGRAMME_CATEGORIES = ["teknik", "naturvetenskap", "other"]
+<<functions>>=
+def suppressed_counts(counts):
+    """Return a line of counts and its total as printed."""
+    hidden, totals = suppression_mask([counts], column_totals=False)
+    cells = [cell_text(n, hidden[0][j]) for j, n in enumerate(counts)]
+    total = "---" if ("row", 0) in totals else str(sum(counts))
+    return cells, total
+
+
+def school_counts(wrote):
+    """Return the printed rows of the stage table and of the programme
+    and basår table, among the writers."""
+    stage_rows = []
+    for stage, key in STAGE_KEYS.items():
+        counts = [int((wrote[f"school_{key}"] == c).sum())
+                  for c in RESOLUTIONS]
+        cells, total = suppressed_counts(counts)
+        stage_rows.append([stage] + cells + [total])
+    programme = wrote["programme"].fillna("")
+    groups = {
+        "Programme": (PROGRAMME_CATEGORIES + ["no answer"],
+                      [int((programme == c).sum())
+                       for c in PROGRAMME_CATEGORIES]
+                      + [int((programme == "").sum())]),
+        "Basår": (["taken", "not taken", "undefined"],
+                  [int((wrote["basar"] == 1).sum()),
+                   int((wrote["basar"] == 0).sum()),
+                   int(wrote["basar"].isna().sum())]),
+    }
+    item_rows = []
+    for item, (labels, counts) in groups.items():
+        cells, total = suppressed_counts(counts)
+        item_rows += [[item, label, cell] for label, cell
+                      in zip(labels, cells)]
+        item_rows += [[item, "total", total], "midrule"]
+    return stage_rows, item_rows[:-1]
+
+
+def single_schools(wrote):
+    """Return {stage: (schools with five writers or more, of those how
+    many have five or more passing and failing in both versions)}."""
+    result = {}
+    for stage, key in STAGE_KEYS.items():
+        units = wrote[f"unit_{key}"].dropna()
+        large = [u for u, n in units.value_counts().items()
+                 if n >= MIN_GROUP]
+        open_ = 0
+        for unit in large:
+            group = wrote[wrote[f"unit_{key}"] == unit]
+            if all(min((group[f"pass{s}"] == 1).sum(),
+                       (group[f"pass{s}"] == 0).sum()) >= MIN_GROUP
+                   for s in VERSIONS):
+                open_ += 1
+        result[stage] = (len(large), open_)
+    return result
+@
+
+The table function puts the pieces together.
+Every count of students it prints has passed through
+[[suppressed_counts]], [[n_text]] or the missing-data rows, so the
+rules for small counts are those of the other tables.
+
+<<functions>>=
+def schools_table(df, out):
+    """Write schools.tex and return the summary section's text."""
+    wrote = df[df["pass"].notna()]
+    path = os.path.join(out, "schools.tex")
+    stage_rows, item_rows = school_counts(wrote)
+    absent = int(df["school_sheet"].isna().sum())
+    write_table(
+        path,
+        f"Added on 1 December 2026: the school of each stage named by"
+        f" the {len(wrote)} consenting students who wrote, by what"
+        f" Skolverket's register of the stage's year says of its"
+        f" huvudman, as suggested by the sibling study's lookup and not"
+        f" yet verified by its coder.  Other: abroad, region or state.  No"
+        f" answer: a blank answer, or a student not in the coding sheet"
+        f" ({count_text(absent)} of all {len(df)} consenting students)."
+        f"  $<5$: one to four students; ---: withheld so that a smaller"
+        f" count cannot be worked out from the total.",
+        "tab:patterns-schools-stages",
+        ["Stage", "Municipal", "Independent", "Other", "Not found",
+         "No answer", "Wrote"],
+        stage_rows,
+    )
+    write_table(
+        path,
+        "The gymnasium programme coded by the keyword rule of"
+        " \\cref{sec:schools}, and the basår (undefined for a student who"
+        " answered no other school item), among the consenting students"
+        " who wrote.",
+        "tab:patterns-schools-items",
+        ["Item", "Category", "Writers"],
+        item_rows,
+        mode="a",
+    )
+    results = {}
+    for suffix in VERSIONS:
+        results[suffix] = bivariate(df, suffix, SCHOOL_PREDICTORS)
+        write_table(
+            path,
+            f"The school predictors against the exam outcome"
+            f" ({VERSIONS[suffix]}), as in the bivariate tables; their"
+            f" $q$-values form a family of their own, the third, added"
+            f" after the results of the other two were known, and every"
+            f" row is exploratory.  $q$ prints only as whether it is below"
+            f" 0.05, in both versions, computed over the whole family.",
+            f"tab:patterns-schools{suffix}",
+            ["Predictor", "H", "$n$", "", "Pass: effect [CI]", "$p$",
+             "$q$", "", "Right: effect [CI]", "$p$", "$q$"],
+            bivariate_rows(results[suffix], suffix, marks=True),
+            mode="a",
+        )
+    missing, missing_lines = missing_rows(df, SCHOOL_MISSING_CHECKS)
+    write_table(
+        path,
+        "Do the writers without a school predictor pass at a different"
+        " rate?  As in the missing-data table.",
+        "tab:patterns-schools-missing",
+        ["Predictor", "Outcome", "With", "Without", "Difference", "$p$"],
+        missing_lines,
+        columns="llrrrr",
+        mode="a",
+    )
+    singles = single_schools(wrote)
+    return school_summary(stage_rows, item_rows, results, missing,
+                          singles, absent)
+@
+
+The summary repeats the tables in plain text, with the same lines for
+the associations as the bivariate section above.
+
+<<functions>>=
+def school_summary(stage_rows, item_rows, results, missing, singles,
+                   absent):
+    """Return the summary section of the school background."""
+    lines = ["", "## Addition: school background (2026-12-01)", "",
+             "Register suggestions, not yet verified by the coder."
+             f"  Consenting students not in the coding sheet:"
+             f" {count_text(absent, False)}.", "",
+             "Writers per stage (municipal, independent, other, not"
+             " found, no answer; wrote):"]
+    lines += [f"- {row[0]}: " + ", ".join(plain(c) for c in row[1:])
+              for row in stage_rows]
+    lines += ["", "Programme and basår among the writers:"]
+    lines += [f"- {row[0]}, {row[1]}: {plain(row[2])}"
+              for row in item_rows if row != "midrule"]
+    lines += ["", "Associations (third family, exploratory):"]
+    graded, credited = results[""], results["_q20"]
+    lines += [bivariate_line(name, graded[name], credited[name], marks=True)
+              for name in graded]
+    lines += ["", "Writers without the predictor (pass rate with minus"
+              " without):"]
+    for (label, suffix), (with_, without, effect, p) in missing.items():
+        if effect is None:
+            effect = p = "withheld"
+        else:
+            effect = "n/a" if math.isnan(effect) else f"{effect:.2f}"
+            p = "n/a" if math.isnan(p) else f"{p:.3f}"
+        lines.append(f"- {label}, {VERSIONS[suffix]}: {plain(with_)}"
+                     f" with, {plain(without)} without, difference"
+                     f" {effect}, p {p}")
+    lines += ["", "Schools with five writers or more (of those, with"
+              " five or more passing and failing in both versions):"]
+    lines += [f"- {stage}: {n} ({open_})"
+              for stage, (n, open_) in singles.items()]
+    return "\n".join(lines) + "\n"
+@
+
+The tables are checked end to end on an invented cohort with school
+variables, written as [[analysis.csv]] and read back as the analyse
+stage reads it: the file holds its four tables and the missingness
+check, the stage counts are the cohort's, the marks are those of the
+third family's $q$-values computed among the school rows alone, no
+exact $q$-value is printed, no count of one to four is printed in the
+count tables, and no output holds a login or a school's pseudonymous
+code.
+
+<<test functions>>=
+def test_schools_table_end_to_end(tmp_path, monkeypatch):
+  monkeypatch.setattr(exam_patterns, "BOOTSTRAP", 50)
+  n = 60
+  rng = np.random.default_rng(9)
+  graded = [1.0, 0.0] * 25 + [None] * 10
+  df = pd.DataFrame({
+    "login": [f"stu{i:03d}" for i in range(n)],
+    "pass": graded, "pass_q20": graded,
+    "total_right": [x * 10 + 5 if x is not None else None
+                    for x in graded],
+    "school_sheet": [1.0] * 57 + [None] * 3})
+  df["total_right_q20"] = df["total_right"]
+  for key in STAGE_KEYS.values():
+    df[f"school_{key}"] = rng.choice(
+      ["municipal"] * 6 + ["independent"] * 3 + ["not found"] * 2
+      + ["other", "no answer"], n)
+    df[f"unit_{key}"] = [f"u{i % 4}" if c in ("municipal", "independent")
+                         else None for i, c in enumerate(df[f"school_{key}"])]
+  df["gym_independent"] = df["school_gym"].map(
+    {"independent": 1.0, "municipal": 0.0})
+  df["grund_independent"] = rng.integers(0, 2, n).astype(float)
+  df["programme"] = rng.choice(["teknik", "naturvetenskap", "other"], n)
+  df["teknik_programme"] = df["programme"].map(
+    {"teknik": 1.0, "naturvetenskap": 0.0})
+  df["basar"] = rng.integers(0, 2, n).astype(float)
+  df.to_csv(tmp_path / "analysis.csv", index=False)
+  df = load_analysis(tmp_path)
+  text = schools_table(df, str(tmp_path))
+  tex = (tmp_path / "schools.tex").read_text()
+  assert tex.count("\\begin{table}") == 5
+  stage_lines = 0
+  for line in tex.splitlines()[:40]:
+    cells = [c.strip() for c in line.rstrip(" \\\\").split("&")]
+    if len(cells) == 7 and cells[0] in STAGE_KEYS:
+      stage_lines += 1
+      assert not any(c in ("1", "2", "3", "4") for c in cells[1:])
+      assert cells[6] == "50"
+      municipal = int((df[df["pass"].notna()][
+        f"school_{STAGE_KEYS[cells[0]]}"] == "municipal").sum())
+      assert cells[1] in (str(municipal), "---")
+  assert stage_lines == 4
+  assert "- Programme, naturvetenskap: 0" not in text
+  alone = bivariate(df, "", SCHOOL_PREDICTORS)
+  tested = [name for name in alone if not math.isnan(alone[name]["pass"][3])]
+  from statsmodels.stats.multitest import multipletests
+  expected = multipletests([alone[n]["pass"][3] for n in tested],
+                           method="fdr_bh")[1]
+  graded_table = tex.split("tab:patterns-schools}")[1].split(
+    "\\end{table}")[0]
+  printed = {}
+  for line in graded_table.splitlines():
+    cells = [c.strip() for c in line.rstrip(" \\\\").split("&")]
+    if len(cells) == 11 and cells[0] != "Predictor":
+      printed[cells[0].replace("\\_", "_")] = cells[6]
+  assert set(printed) == {name for name, h, s in SCHOOL_PREDICTORS}
+  for name, q in zip(tested, expected):
+    if not statistic_withheld(alone[name], "pass"):
+      assert printed[name] == ("$<0.05$" if q < 0.05 else "$\\geq 0.05$")
+  assert not re.search(r"school .*q 0\.\d{3}", text)
+  wrote = df[df["pass"].notna()]
+  gym_units = wrote["unit_gym"].value_counts()
+  assert f"- gymnasiet: {int((gym_units >= 5).sum())} (" in text
+  assert "school background" in text
+  assert "stu0" not in tex + text
+  assert not re.search(r"\bu\d\b", tex + text)
+@
 
 \section{The command line}
 
