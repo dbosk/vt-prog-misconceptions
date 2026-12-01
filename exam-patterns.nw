@@ -5878,6 +5878,116 @@ directory.
   the way the missing-data table does (\cref{sec:analysis}).
 \end{description}
 
+\subsection{The resolution, revised before the rerun (1 December 2026)}
+\label{sec:schools-revised}
+
+This subsection supersedes the resolution rule of the plan above,
+which used the strict lookup alone, before the analysis is run on the
+revised rule.
+The reason is the strict lookup's recall: it resolves about three in
+ten gymnasium answers, and the answers it does not find are unlikely
+to be missing at random.
+
+The order of events, as it was.
+The analysis lead decided on 1 December 2026, before any school
+variable had been joined with an outcome, to resolve the types in
+tiers, with the acceptance checks and the rule of ten writers per
+group below, from an outcome-blind look at the answers the strict
+lookup did not find.
+That instruction crossed with the run of the strict-lookup plan, so it
+is committed after that run (commit 1dbc743), whose school-by-outcome
+results the analysis lead and the agent that implements this program
+have both seen.
+The rules' details, their tests, the validation and the hand-check
+below were written by another agent, which had no access to any
+outcome.
+The strict-lookup result of 1dbc743 is kept, as the sensitivity
+analysis with the strict tier alone.
+
+\paragraph{The tiers}
+Each answer takes the first tier that resolves it
+(\cref{sec:resolver}): T1, the strict lookup; T2, the same name as the
+register writes it in any mirrored year of the stage's school form;
+T3, a relaxed comparison of the name's words, without the generic
+ones.
+T2 and T3 keep only the candidates in the place the answer names, when
+any lie there, and give a type only when every remaining candidate
+unit has it.
+Adult education and schooling abroad are other, outside the
+contrasts.
+A table of two synonyms is used by T3; it names schools, so it is a
+private file in the data directory, and so is the hand-check.
+
+\paragraph{The checks}
+The formal check applies each looser tier alone to the answers the
+strict tier resolved: T2 gives T1's type on 164 of 164 grundskola and
+35 of 35 gymnasium answers, T3 on 158 of 158 and 33 of 33.
+That check is weak, since T1's answers are exact names that the looser
+tiers cannot miss.
+The harder check removes the answer's own name from the register
+first: T3 then resolves 43 of the 164 grundskola answers and gives the
+right type for 32 of them (74\,\%), while 78\,\% of them are municipal,
+so it does no better than chance; at the gymnasium it resolves all of
+fewer than five rightly, too few to say anything.
+So unanimity does not protect when the right school is not among the
+candidates, and every resolution by T2 or T3 was judged by hand
+instead, from the answer and the register, by the agent that wrote the
+rules (one judge, a language model, without access to any outcome; for
+37 of the judged rows the judgement rests on its unverified knowledge
+of which district lies in which municipality).
+A tier enters the primary resolution for a school form only if its
+wrong and undecidable judgements are at most 5\,\% of those judged
+there, a threshold fixed by the analysis lead before the hand-check.
+T2 at the grundskola has 4 wrong of 78 (5.13\,\%) and is out,
+narrowly, on two answer texts, one of them repeated over three stages;
+T2 at the gymnasium has 0 of 15, T3 at the grundskola 0 of 61 (0 of
+138 in the primary resolution, where T3 takes over T2's answers), T3
+at the gymnasium 0 of 44.
+An implementation of the same tiers written independently by the
+agent that implements this program never gives a different type for
+an answer both resolve (94, 89, 105 and 92 answers at the four
+stages), and the resolver used resolves 12, 10, 8 and 5 answers more.
+The judgements never change a type; they are kept beside the rule's
+output.
+
+\paragraph{The resolutions}
+The primary resolution uses T1 and T3 for the grundskola stages and
+T1, T2 and T3 for the gymnasium.
+Among the consenting students in the sheet who answered, it resolves
+about 95, 85, 95 and 85 per cent at the four stages, to any type
+including other (rounded to the nearest five; the stage table of the
+analysis gives the counts among the writers); the rest are unresolved
+and missing for the contrasts.
+Three resolutions are sensitivity analyses: T1 alone, T1 and T2, and
+every formally accepted tier (the rule's own output).
+Every type, in all of them, remains a suggestion of the register that
+the sibling study's coder has not verified; the unresolved answers go
+to a private worklist for the coder.
+The predictors [[gym_independent]] and [[grund_independent]] are
+computed from the primary resolution as the plan above defines them;
+the programme and basår are unchanged.
+
+\paragraph{What is tested}
+A contrast is tested only if each of its two groups has at least ten
+consenting students who wrote; otherwise it leaves the family and only
+its group sizes are printed.
+The third family is the primary contrasts that pass this, each against
+passing and against the number of questions right, in both outcome
+versions, with $q$-values printed only as marks (\cref{sec:schools}).
+The sensitivity resolutions differ from the primary one in few
+students, so their figures beside the primary's could be subtracted
+as the two outcome versions can; they are therefore printed only as a coarse
+verdict per contrast and outcome (whether the estimate has the
+primary's sign, where the primary's is printed; whether it holds in
+both versions; or that a group is under ten), with no $n$, estimate,
+interval or $p$-value, and they are outside the family.
+The table of stages gives the counts of the primary resolution only,
+and for the other resolutions the share resolved of those who answered
+in whole per cent, unless those shares could pin a count of one to
+four, in which case they are left out.
+Single schools are counted only on units the strict tier or the exact
+name resolved within the municipality the student named.
+
 \subsection{The tiered resolver}
 \label{sec:resolver}
 
