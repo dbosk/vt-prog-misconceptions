@@ -5727,6 +5727,117 @@ def terminal_table(df, out):
     return "\n".join(lines) + "\n"
 @
 
+\section{School background (added 1 December 2026)}
+\label{sec:schools}
+
+On 1 December 2026, after the results of the two families above had
+been seen, the report's author asked how the schools the students
+went to relate to who passed.
+The background quiz asked for the school of each stage (lågstadiet,
+mellanstadiet, högstadiet, gymnasiet), the gymnasium programme and a
+basår, all optional, and the sibling study's lookup
+([[lookup_schools]], in its appendix on the school lookup) resolves
+each school answer to its huvudman in Skolverket's register of the
+year the student was there, from a mirror of the register kept in that
+repository, with no network.
+The participant information and the ethics application of the course
+cover this use: a local lookup, schools only as pseudonymous codes, a
+single school reported only for five students or more, never named.
+
+This section fixes the analysis before any school variable is joined
+with an outcome.
+It was fixed by the analysis lead on 1 December 2026 without sight of
+any association between school background and the exam; the only
+things looked at before it were the lookup's resolution counts per
+stage, the distribution of the predictors below among the consenting
+students who wrote, and the programme and basår answers themselves, to
+make the coding rules cover their spellings.
+The register's suggestions are not yet verified by the human coder of
+the sibling study; the analysis uses them as they stand, and a large
+share of the answers is not found in the register at all (a name the
+register does not have under that municipality, a school renamed
+outside the mirrored year, a municipality left out, a komvux), which
+the descriptive table reports and the missing-data check below takes
+up.
+
+\subsection{The source}
+
+The coding sheet of the sibling study, as written on 6 October 2026,
+is kept as a frozen copy in the data directory
+([[raw/frozen/quiz-coding-sheet-2026-10-06.csv]]); the analysis reads
+that copy and recomputes the register's suggestion for every answer
+with the sibling's own [[suggest]], so that later work on the live
+sheet does not move it.
+A school is identified by the lookup's key, its base name and
+municipality, and kept only as a pseudonymous code in the data
+directory.
+
+\subsection{The predictors}
+
+\begin{description}
+\item[ [[gym_independent]] ] 1 if the gymnasium answer resolves to an
+  independent huvudman (enskild), 0 if to a municipal one (kommunal);
+  every other resolution (abroad, region, state, not found, ambiguous,
+  no answer) is missing for this predictor and counted in a
+  descriptive row.
+\item[ [[grund_independent]] ] 1 if at least one grundskola stage
+  (låg-, mellan-, högstadiet) resolves to an independent huvudman, 0
+  if every stage that resolves to municipal or independent is
+  municipal; a student with no stage resolved to either is missing.
+  A student whose resolved stages are all municipal may have an
+  unresolved stage at an independent school, so 0 means
+  \enquote{no independent stage found}.
+\item[ [[programme]] ] coded from the gymnasium programme answer,
+  lower-cased with runs of white space made one: teknik if the answer
+  has a word beginning \enquote{teknik} and no word beginning
+  \enquote{natur}; naturvetenskap if it has a word beginning
+  \enquote{natur} and none beginning \enquote{teknik}; in either case
+  only if it names no other programme, that is, contains none of
+  \enquote{industri}, \enquote{sam}, \enquote{ekonomi},
+  \enquote{entrepren}, \enquote{el-}, \enquote{energi},
+  \enquote{business}, \enquote{baccalaureate}, \enquote{economics};
+  every other non-blank answer is other, and a blank one missing.
+  So the industritekniska programme, a vocational one, is other, and
+  so is an answer naming two programmes.
+  The tested contrast is [[teknik_programme]], teknik (1) against
+  naturvetenskap (0); the others are counted, not tested.
+\item[ [[basar]] ] 1 if the basår answer is non-blank and does not
+  begin with \enquote{no}, \enquote{nej} or \enquote{i did not} (a
+  bastermin counts), 0 otherwise; defined only for a student who
+  answered at least one other school item, missing for the rest.
+\end{description}
+
+\subsection{The analysis}
+
+\begin{description}
+\item[Outcomes and statistics] Exactly as the bivariate analysis of
+  \cref{sec:analysis}: against passing the risk difference with
+  Fisher's exact test, against the number of questions right
+  Spearman's correlation, both with percentile bootstrap intervals
+  seeded by the predictor's name, in both outcome versions, and the
+  rule that only what holds in both versions is stated.
+\item[A third family] The tests of [[gym_independent]],
+  [[grund_independent]], [[teknik_programme]] and [[basar]] form a
+  third Benjamini--Hochberg family of their own, per column and
+  version, every computed test in it; they are exploratory and were
+  added after the results of the first two families were known.
+\item[Disclosure] Every rule of the tables above applies: counts of
+  one to four as \enquote{$<5$}, complementary suppression, a
+  two-valued predictor with a cell of one to four against passing in
+  either version withheld (its test still in its family), the rules
+  across the two outcome versions (\cref{sec:versions}), and no
+  $q$-value printed with question~20 credited.
+\item[Single schools] Only how many schools have at least five
+  consenting students who wrote, per stage; no outcome of a single
+  school unless both its pass and its fail cell hold five or more in
+  both outcome versions.
+\item[Missingness] The consenting students absent from the sheet, the
+  students who left a school item unanswered, and those whose answers
+  the register does not resolve are counted, and for each predictor
+  the students without it are compared with those with it on passing,
+  the way the missing-data table does (\cref{sec:analysis}).
+\end{description}
+
 \section{The command line}
 
 The command takes the stage to run, or [[all]] for the three in order,
