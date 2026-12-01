@@ -5878,6 +5878,2267 @@ directory.
   the way the missing-data table does (\cref{sec:analysis}).
 \end{description}
 
+\subsection{The tiered resolver}
+\label{sec:resolver}
+
+The strict lookup of the sibling study finds a school only under its
+exact name, its municipality and the stage's register year, and at
+the gymnasium that is about three answers in ten.
+What the analysis needs, though, is the huvudman's \emph{type}, not the
+school unit: a name that every unit bearing it in the register runs
+under one type settles the type even when the unit itself is unknown.
+The resolver below adds two looser tiers to the strict one on that
+ground.
+Its rules were written, tested and validated on 1 December 2026 by an
+agent that had no access to any outcome, from the coding sheet, the
+consent list and the register alone, after the analysis lead had set
+the tiers and their acceptance thresholds; they go into this file
+unchanged, and this section adds only the explanation around them.
+The program is a module of its own, [[resolve_schools.py]], tangled
+from this file without the formatting pass the main program gets, so
+that its text is the validated one; the derive stage imports it.
+
+Its decisions are written down where they are made, in the module's
+own comments and docstrings, which is why most of the prose here says
+what a part is for rather than restating its rules.
+Only two lines differ from the validated module: where the sibling
+study and the private synonym table are found by default, since the
+module now sits in the repository rather than in the data directory.
+
+<<[[resolve_schools.py]]>>=
+<<resolver>>
+@
+
+The module docstring states the order of the tiers.
+An answer takes the first one that resolves it, so a looser tier is
+only ever asked about what the stricter ones left.
+
+<<resolver>>=
+"""Resolve the principal type of students' previous schools in tiers.
+
+For every consenting student in the coding sheet and each of the four
+school stages, this resolves the TYPE of the school the student named
+(kommunal, enskild or other), not the school unit, together with the
+tier that resolved it.  Each answer takes the first tier that
+resolves it, in this order:
+
+T1      the strict lookup of lookup_schools.suggest, with the stage's
+        register year as load_registers picks it.  A region or state
+        principal gives "other"; an answer suggest() places abroad gets
+        "other" with the tier "abroad".
+komvux  the answer names adult education (KOMVUX_PATTERN) -> other.
+abroad  a word of the answer's place (of the whole answer when it has
+        no place) is a country in lookup_schools.COUNTRIES -> other.
+T2      the answer's school is the same name as the register writes
+        it (normalize_school on both sides) in the stage's school form
+        in ANY mirrored year.
+T3      relaxed name: see answer_tokens and t3_matches.
+
+T2 and T3 then restrict the candidate units to the municipalities the
+answer's place names, when any candidate lies there, and resolve only
+when every remaining candidate unit has the same principal type.  No
+edit distance or nearest-string rule resolves anything; string
+similarity only ranks the candidates shown in the worklist.
+
+Before T2 and T3 (never before T1) an answer is cleaned: double
+quotes are dropped and a trailing ", Sweden" or ", Sverige" is
+removed; the school and place are then split by
+lookup_schools.parse_answer (the rightmost comma).
+
+T3's tokens also pass through a private synonym table, 2 entries
+(synonyms.csv in the private data directory; see read_synonyms).
+It is kept out of the code because its entries name schools;
+without the file T3 runs without synonyms.
+
+Which of T2 and T3 are formally accepted for which school form is
+decided by the validation in validate() and accept(): on the answers
+T1 resolved to kommunal or enskild, each tier is applied alone and its
+type compared with T1's.  Which of them the primary analysis uses is
+decided by the full hand-check in handcheck.csv (primary_tiers).  Run
+as
+
+    python3 resolve_schools.py --sheet SHEET --consent CONSENT \\
+        --registers SKOLENHETER --out-dir DIR
+
+which rewrites schools-resolution.csv, schools-key.csv and
+schools-to-verify.csv in DIR, deterministically, and reads the human
+judgements in DIR/handcheck.csv when present.  With --write-handcheck
+it also rewrites handcheck.csv, one row per distinct (stage, answer)
+that T2 or T3 resolved, keeping the judgements already in it.
+"""
+
+@
+
+The register readers are the sibling's own, so that the strict tier is
+exactly the sibling's lookup and the looser ones read the register the
+same way.
+
+<<resolver>>=
+import argparse
+import collections
+import contextlib
+import csv
+import dataclasses
+import difflib
+import glob
+import io
+import os
+import random
+import re
+import sys
+
+VT_DEBUG = os.environ.get(
+    "VT_DEBUG",
+    os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        os.pardir,
+        "vt-debug",
+    ),
+)
+sys.path.insert(0, VT_DEBUG)
+
+from analyze_quiz import SCHOOL_STAGES, STAGE_ITEMS  # noqa: E402
+from lookup_schools import (  # noqa: E402
+    ABROAD,
+    COUNTRIES,
+    GRADE_SPAN,
+    HUVUDMAN_COLUMN,
+    KOMMUN_COLUMN,
+    STAGE_REGISTERS,
+    UNIT_COLUMN,
+    cell,
+    huvudman_token,
+    load_registers,
+    normalize,
+    normalize_kommun,
+    normalize_school,
+    parse_answer,
+    read_export,
+    suggest,
+    unit_name,
+)
+
+@
+
+Three types are kept: municipal, independent and everything else
+(region, state, abroad, adult education), the last outside the
+contrasts.
+
+<<resolver>>=
+KOMMUNAL, ENSKILD, OTHER = "kommunal", "enskild", "other"
+TYPE_OF_HUVUDMAN = {
+    "kommunal": KOMMUNAL,
+    "enskild": ENSKILD,
+    "region": OTHER,
+    "statlig": OTHER,
+}
+GRUNDSKOLA, GYMNASIESKOLA = "grundskola", "gymnasieskola"
+FORMS = (GRUNDSKOLA, GYMNASIESKOLA)
+CODE_PREFIX = {GRUNDSKOLA: "GR", GYMNASIESKOLA: "GY"}
+
+@
+
+The relaxed tier compares the words that name a school, so the words
+that say only what kind of school it is are dropped first, both as
+words and as the endings of compounds.
+
+<<resolver>>=
+# Words that say what kind of school it is, not which school.  They
+# are dropped from the answer's and the register name's tokens before
+# T3 compares them.  The list holds the generic words the answers and
+# the register use (gymnasium, skola and their inflections, campus,
+# school), the register's abbreviations of them (gy., gymn., gr.,
+# grundsk., sk.) and the function words of names (i, på, vid, of,
+# the; the register names one unit "Chain i X" in some years and
+# "Chain X" in others).
+GENERIC_WORDS = frozenset(
+    {
+        "gymnasium",
+        "gymnasiet",
+        "gymnasieskola",
+        "gymnasieskolan",
+        "gymnasieskolor",
+        "gy",
+        "gymn",
+        "skola",
+        "skolan",
+        "grundskola",
+        "grundskolan",
+        "grundsk",
+        "gr",
+        "sk",
+        "friskola",
+        "friskolan",
+        "campus",
+        "school",
+        "i",
+        "på",
+        "vid",
+        "of",
+        "the",
+    }
+)
+
+# Endings of compound words that are the generic word written together
+# with the name (Zorbagymnasiet, Lummerdalskolan).  The longest
+# matching ending is removed when at least MIN_STEM letters remain, so
+# that "Lummerdal skola" and "Lummerdalskolan" both give "lummerdal".
+COMPOUND_SUFFIXES = (
+    "gymnasieskolan",
+    "gymnasieskola",
+    "grundskolan",
+    "grundskola",
+    "friskolan",
+    "friskola",
+    "gymnasiet",
+    "gymnasium",
+    "skolan",
+    "skola",
+    "gymn",
+)
+MIN_STEM = 3
+
+@
+
+The register abbreviates the generic words with a full stop, and those
+are spelled out before the words are compared.
+
+<<resolver>>=
+# The register's abbreviations with a full stop, expanded before
+# tokenising (Montessorisk. -> Montessoriskola, Idrottsgymn. ->
+# Idrottsgymnasium, Internat. -> International).
+ABBREVIATIONS = (
+    (re.compile(r"(?<=\w)sk\.(?=\W|$)", re.I), "skola"),
+    (re.compile(r"(?<=\w)gymn\.(?=\W|$)", re.I), "gymnasium"),
+    (re.compile(r"(?<=\w)gy\.(?=\W|$)", re.I), "gymnasium"),
+    (
+        re.compile(r"\b(?:int|intern|internat)\.(?=\W|$)", re.I),
+        "international",
+    ),
+)
+
+@
+
+A few tokens are written in two ways for one school; the table that
+maps them names schools, so it is a private file in the data
+directory, and the derive stage stops if it is missing rather than
+resolve without it.
+
+<<resolver>>=
+# Tokens written in two ways for one thing, mapped to one spelling:
+# the private synonym table, read from SYNONYMS_PATH when present
+# ($SCHOOL_SYNONYMS, or schools/synonyms.csv in the private data
+# directory beside the repository).  It is kept out of the code
+# because its entries name schools.
+SYNONYMS_PATH = os.environ.get(
+    "SCHOOL_SYNONYMS",
+    os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        os.pardir,
+        "exam-patterns-data",
+        "schools",
+        "synonyms.csv",
+    ),
+)
+
+
+def read_synonyms(path):
+    """Return {token: (replacement tokens)} from a synonym CSV.
+
+    The file has the columns token and replacement; the replacement
+    is one or more space-separated tokens.  A missing file gives an
+    empty table.
+    """
+    if not os.path.exists(path):
+        return {}
+    with open(path, newline="", encoding="utf-8") as table:
+        return {
+            row["token"]
+            .strip()
+            .casefold(): tuple(row["replacement"].casefold().split())
+            for row in csv.DictReader(table)
+            if (row.get("token") or "").strip()
+        }
+
+
+TOKEN_SYNONYMS = read_synonyms(SYNONYMS_PATH)
+
+@
+
+Adult education is recognised by its words and is never a school of
+the stage; an answer that names several schools is only flagged for
+the coder.
+
+<<resolver>>=
+KOMVUX_PATTERN = re.compile(
+    r"\b(?:komvux\w*|vux|vuxenutbildning\w*|vuxengymnasi\w*"
+    r"|folkhögskol\w*)\b"
+)
+SWEDEN_SUFFIX = re.compile(r",\s*(?:sweden|sverige)\s*[.]?\s*$", re.I)
+SEVERAL_SCHOOLS = re.compile(
+    r"\n|/|&|\(\s*\d|\b(?:and|och|both|year|år)\b", re.I
+)
+WORD = re.compile(r"\w+")
+
+
+@
+
+The token rule: two tokens are equal when they differ by at most a
+final genitive \enquote{s}, and a municipality's name is compared token
+by token.
+
+<<resolver>>=
+def eq(first, second):
+    """Return whether two tokens are equal but for a genitive s.
+
+    The token rule of T3: tokens compare equal when they are identical
+    or when one is the other followed by a single final "s"
+    (quillberg ~ quillbergs).
+    """
+    return first == second or first == second + "s" or second == first + "s"
+
+
+def raw_tokens(text):
+    """Return the lower-case word tokens of text, with synonyms mapped.
+
+    Words are maximal runs of letters and digits after normalize();
+    any other character (space, comma, hyphen, slash, full stop)
+    separates them.
+    """
+    for pattern, full in ABBREVIATIONS:
+        text = pattern.sub(full, text or "")
+    tokens = []
+    for word in WORD.findall(normalize(text).replace("_", " ")):
+        tokens.extend(TOKEN_SYNONYMS.get(word, (word,)))
+    return tokens
+
+
+def is_generic(token):
+    """Return whether token is a generic word, genitive or not."""
+    return token in GENERIC_WORDS or (
+        token.endswith("s") and token[:-1] in GENERIC_WORDS
+    )
+
+
+def strip_compound(token):
+    """Remove a generic compound ending from token (see the constant)."""
+    for suffix in COMPOUND_SUFFIXES:
+        if token.endswith(suffix) and len(token) - len(suffix) >= MIN_STEM:
+            return token[: -len(suffix)]
+    return token
+
+
+def name_tokens(text):
+    """Return the T3 tokens of a school name, answer or register.
+
+    The grade span is removed (normalize_school), then the words of
+    raw_tokens, less the generic words, each with its generic compound
+    ending removed.
+    """
+    text = GRADE_SPAN.sub("", (text or "").strip())
+    return [
+        strip_compound(token)
+        for token in raw_tokens(text)
+        if not is_generic(token)
+    ]
+
+
+def kommun_tokens(name):
+    """Return the tokens of a municipality name, without kommun/stad."""
+    return tuple(raw_tokens(normalize_kommun(name)))
+
+
+def same_kommun(first, second):
+    """Return whether two municipality token tuples name one place."""
+    return len(first) == len(second) and all(
+        eq(a, b) for a, b in zip(first, second)
+    )
+
+
+@
+
+The register is read into units, one per distinct name, municipality
+and type across the mirrored years, so that a school that changed
+type is seen as disagreeing with itself.
+
+<<resolver>>=
+@dataclasses.dataclass(frozen=True)
+class Unit:
+    """One school unit of the register, as T2 and T3 compare it."""
+
+    code: str
+    raw: str
+    kommun_raw: str
+    name: str
+    kommun: tuple
+    huvudman: str
+    tokens: frozenset
+    school: tuple
+
+
+def read_units(paths):
+    """Return the distinct units of the register exports at paths.
+
+    A unit is kept once per distinct name, municipality and principal
+    type over the years, so a unit that changed principal stays as two
+    units and T2/T3 see the disagreement.
+    """
+    seen = set()
+    units = []
+    for path in paths:
+        for row in read_export(path):
+            raw = unit_name(row)
+            kommun_raw = cell(row, KOMMUN_COLUMN)
+            huvudman = huvudman_token(cell(row, HUVUDMAN_COLUMN))
+            key = (cell(row, UNIT_COLUMN), raw, kommun_raw, huvudman)
+            if key in seen:
+                continue
+            seen.add(key)
+            units.append(
+                Unit(
+                    code=key[0],
+                    raw=raw,
+                    kommun_raw=kommun_raw,
+                    name=normalize_school(raw),
+                    kommun=kommun_tokens(kommun_raw),
+                    huvudman=huvudman,
+                    tokens=frozenset(name_tokens(raw)),
+                    school=school_key(raw),
+                )
+            )
+    units.sort(key=lambda unit: dataclasses.astuple(unit)[:6])
+    return units
+
+
+def form_paths(directory, form):
+    """Return the mirrored export paths of one school form, by year."""
+    return sorted(glob.glob(os.path.join(directory, f"{form}-*.csv")))
+
+
+@
+
+The pseudonymous school code needs the sibling units of one school
+merged; the key does that, and it is used for the code only, never
+for the type.
+
+<<resolver>>=
+UNIT_WORDS = frozenset({"enhet", "skolenhet", "enheten", "ro", "unit"})
+UNIT_CODE = re.compile(
+    r"^(?:\d+[A-Za-z]?|[A-Za-z]\d*|[A-ZÅÄÖ]{2,7}\d*|[A-Z]{1,3}\d+[A-Z]?)$"
+)
+PROGRAMME_STEMS = (
+    "ast",
+    "barn",
+    "bygg",
+    "ekonomi",
+    "el",
+    "estetisk",
+    "fordon",
+    "handel",
+    "hotell",
+    "humanistisk",
+    "industri",
+    "introduktion",
+    "natur",
+    "restaurang",
+    "samhäll",
+    "teknik",
+    "vård",
+)
+
+
+def school_key(raw):
+    """Return the key that merges the sibling units of one school.
+
+    Used only for the pseudonymous unit code, never for the type.
+    From the end of the register name, unit suffixes are removed:
+    unit codes as the register writes them (digits, single letters,
+    upper-case programme codes such as NA, RO1 or GY2) and unit
+    words (enhet, skolenhet, Ro); a trailing comma part is removed
+    when it is generic, a unit word, a code or a programme name; and
+    when the name contains a word with "program", it is cut before
+    its first word that starts a programme name.  The key is the T3
+    tokens of what remains.
+    """
+    parts = [part.strip() for part in (raw or "").split(",")]
+    while len(parts) > 1 and suffix_part(parts[-1]):
+        parts.pop()
+    words = " ".join(parts).replace("-", " - ").split()
+    while len(words) > 1 and (
+        UNIT_CODE.match(words[-1]) or words[-1].casefold() in UNIT_WORDS
+    ):
+        words.pop()
+    if any("program" in word.casefold() for word in words):
+        for index, word in enumerate(words[1:], start=1):
+            if word.casefold().startswith(PROGRAMME_STEMS):
+                words = words[:index]
+                break
+    tokens = tuple(name_tokens(" ".join(words)))
+    return tokens or tuple(raw_tokens(raw))
+
+
+def suffix_part(part):
+    """Return whether a comma part of a register name is a suffix."""
+    words = part.split()
+    if not words:
+        return True
+    first = words[0].casefold()
+    return (
+        all(is_generic(word.casefold()) for word in words)
+        or first in UNIT_WORDS
+        or bool(UNIT_CODE.match(words[0]))
+        or first.startswith(PROGRAMME_STEMS)
+    )
+
+
+@
+
+Everything a tier needs is loaded once: the sibling's strict indexes
+and the units of each school form.
+
+<<resolver>>=
+@dataclasses.dataclass
+class Registers:
+    """The register data every tier needs."""
+
+    strict: dict
+    units: dict
+    kommuner: list
+
+
+def load(directory):
+    """Return the Registers read from the mirrored exports.
+
+    The T1 indexes come from lookup_schools.load_registers; its
+    warnings about units under different principals are silenced.
+    """
+    with contextlib.redirect_stdout(io.StringIO()):
+        strict = load_registers(directory)
+    units = {form: read_units(form_paths(directory, form)) for form in FORMS}
+    kommuner = sorted(
+        {unit.kommun for form in FORMS for unit in units[form] if unit.kommun},
+        key=lambda tokens: (-len(tokens), tokens),
+    )
+    return Registers(strict, units, kommuner)
+
+
+def kommun_spans(tokens, kommuner):
+    """Return [(start, end, kommun)] where tokens name a municipality.
+
+    Scans left to right, taking the longest municipality name (a token
+    sequence, compared with eq) that starts at each position.
+    """
+    spans = []
+    start = 0
+    while start < len(tokens):
+        for kommun in kommuner:
+            end = start + len(kommun)
+            if end <= len(tokens) and same_kommun(
+                tuple(tokens[start:end]), kommun
+            ):
+                spans.append((start, end, kommun))
+                start = end
+                break
+        else:
+            start += 1
+    return spans
+
+
+@
+
+The place an answer names narrows the candidates only when some
+candidate lies there; a type is given only when every remaining
+candidate unit has it.
+
+<<resolver>>=
+def clean(answer):
+    """Return the answer as T2 and T3 read it (see module docstring)."""
+    text = " ".join((answer or "").replace('"', " ").split())
+    return SWEDEN_SUFFIX.sub("", text).strip()
+
+
+def place_kommuner(place, kommuner):
+    """Return the municipalities named anywhere in an answer's place."""
+    return [
+        kommun for _, _, kommun in kommun_spans(raw_tokens(place), kommuner)
+    ]
+
+
+def restrict(candidates, places):
+    """Keep the candidates in the named places, if any lie there."""
+    if not places:
+        return candidates
+    kept = [
+        unit
+        for unit in candidates
+        if any(same_kommun(unit.kommun, place) for place in places)
+    ]
+    return kept or candidates
+
+
+def unanimous(candidates):
+    """Return the one type every candidate unit has, or None."""
+    principals = {unit.huvudman for unit in candidates}
+    if len(principals) != 1:
+        return None
+    return TYPE_OF_HUVUDMAN.get(next(iter(principals)))
+
+
+@
+
+The two looser tiers, each applied on its own so that the validation
+can compare it with the strict one.
+
+<<resolver>>=
+@dataclasses.dataclass
+class Attempt:
+    """What one tier made of one answer."""
+
+    type: str = None
+    candidates: list = dataclasses.field(default_factory=list)
+    reason: str = ""
+
+
+def try_t2(answer, form, registers):
+    """Apply T2 alone: the exact register name in any year."""
+    school, place = parse_answer(clean(answer))
+    name = normalize_school(school)
+    candidates = [
+        unit for unit in registers.units[form] if name and unit.name == name
+    ]
+    if not candidates:
+        return Attempt(reason="name absent")
+    candidates = restrict(
+        candidates, place_kommuner(place, registers.kommuner)
+    )
+    return decide(candidates)
+
+
+def decide(candidates):
+    """Return the Attempt for a non-empty list of candidate units."""
+    found = unanimous(candidates)
+    if found is None:
+        return Attempt(None, candidates, "candidates disagree on type")
+    return Attempt(found, candidates)
+
+
+def answer_tokens(answer, kommuner):
+    """Return the answer's T3 tokens and its municipality spans.
+
+    The school part's tokens are name_tokens(); spans are the
+    token runs that name a municipality (kommun_spans).
+    """
+    school, _ = parse_answer(clean(answer))
+    tokens = name_tokens(school)
+    return tokens, kommun_spans(tokens, kommuner)
+
+
+def t3_matches(tokens, spans, unit):
+    """Return whether a unit matches an answer under T3.
+
+    Every answer token outside a municipality span must equal (eq) a
+    token of the unit's name.  A run of tokens naming a municipality
+    must either occur so in the name, or name the unit's own
+    municipality (students write "Xskolan Kommunby" for Xskolan in the
+    municipality Kommunby).
+    """
+    in_span = {index for start, end, _ in spans for index in range(start, end)}
+    for index, token in enumerate(tokens):
+        if index in in_span:
+            continue
+        if not any(eq(token, other) for other in unit.tokens):
+            return False
+    for start, end, kommun in spans:
+        in_name = all(
+            any(eq(token, other) for other in unit.tokens)
+            for token in tokens[start:end]
+        )
+        if not in_name and not same_kommun(kommun, unit.kommun):
+            return False
+    return True
+
+
+def try_t3(answer, form, registers, exclude=frozenset()):
+    """Apply T3 alone: the relaxed name (see t3_matches).
+
+    Units whose normalised name is in exclude are not candidates; the
+    leave-own-name-out check uses this.
+    """
+    tokens, spans = answer_tokens(answer, registers.kommuner)
+    if not tokens:
+        return Attempt(reason="no name tokens")
+    in_span = sum(end - start for start, end, _ in spans)
+    if in_span == len(tokens):
+        return Attempt(reason="only municipality tokens")
+    candidates = [
+        unit
+        for unit in registers.units[form]
+        if unit.name not in exclude and t3_matches(tokens, spans, unit)
+    ]
+    if not candidates:
+        return Attempt(reason="name absent")
+    _, place = parse_answer(clean(answer))
+    candidates = restrict(
+        candidates, place_kommuner(place, registers.kommuner)
+    )
+    return decide(candidates)
+
+
+@
+
+The strict tier, then the two rules that put an answer outside the
+register: adult education and schooling abroad.
+
+<<resolver>>=
+def try_t1(answer, stage, registers):
+    """Apply T1: lookup_schools.suggest with the stage's register.
+
+    Returns (type, tier, candidates); the candidates are the units of
+    the matched school in any year, for the unit code only.
+    """
+    index, _ = registers.strict[stage]
+    token, outcome = suggest(answer, index)
+    if outcome == ABROAD:
+        return OTHER, "abroad", []
+    if outcome != "matched" or token not in TYPE_OF_HUVUDMAN:
+        return None, "", []
+    school, place = parse_answer(answer)
+    name = normalize_school(school)
+    kommun = kommun_tokens(place)
+    form = STAGE_REGISTERS[stage][0]
+    candidates = [
+        unit
+        for unit in registers.units[form]
+        if unit.name == name
+        and (
+            same_kommun(unit.kommun, kommun) or unit.kommun + ("s",) == kommun
+        )
+    ]
+    return TYPE_OF_HUVUDMAN[token], "T1", candidates
+
+
+def is_komvux(answer):
+    """Return whether the answer names adult education."""
+    return bool(KOMVUX_PATTERN.search(normalize(clean(answer))))
+
+
+def is_abroad(answer):
+    """Return whether a word of the place names a foreign country."""
+    school, place = parse_answer(clean(answer))
+    return (
+        any(word in COUNTRIES for word in raw_tokens(place or school))
+        or normalize(place or school) in COUNTRIES
+    )
+
+
+@
+
+One answer is resolved by the first tier, among those accepted, that
+gives a type; an unresolved answer keeps the reasons for the coder's
+worklist.
+
+<<resolver>>=
+@dataclasses.dataclass
+class Resolution:
+    """The outcome for one student's answer at one stage."""
+
+    answer: str
+    stage: str
+    type: str = ""
+    tier: str = ""
+    candidates: list = dataclasses.field(default_factory=list)
+    t1: str = None
+    t2: Attempt = None
+    t3: Attempt = None
+    reason: str = ""
+
+    @property
+    def answered(self):
+        """Return whether the student wrote anything for the stage."""
+        return bool(self.answer.strip())
+
+
+def resolve(answer, stage, registers, accepted):
+    """Resolve one answer; accepted is the set of (tier, form) used."""
+    result = Resolution(answer=answer or "", stage=stage)
+    if not result.answered:
+        return result
+    form = STAGE_REGISTERS[stage][0]
+    result.t2 = try_t2(answer, form, registers)
+    result.t3 = try_t3(answer, form, registers)
+    found, tier, candidates = try_t1(answer, stage, registers)
+    result.t1 = found if tier == "T1" else None
+    if found:
+        result.type, result.tier, result.candidates = found, tier, candidates
+        return result
+    if is_komvux(answer):
+        result.type, result.tier = OTHER, "komvux"
+        return result
+    if is_abroad(answer):
+        result.type, result.tier = OTHER, "abroad"
+        return result
+    for tier, attempt in (("T2", result.t2), ("T3", result.t3)):
+        if attempt.type and (tier, form) in accepted:
+            result.type, result.tier = attempt.type, tier
+            result.candidates = attempt.candidates
+            return result
+    result.reason = failure_reason(result, form, accepted)
+    return result
+
+
+def failure_reason(result, form, accepted):
+    """Return why no accepted tier resolved an answer."""
+    reasons = []
+    if SEVERAL_SCHOOLS.search(result.answer):
+        reasons.append("several schools named?")
+    for tier, attempt in (("T2", result.t2), ("T3", result.t3)):
+        if attempt.type:
+            reasons.append(f"{tier} resolves it but is not accepted")
+        elif attempt.reason != "name absent":
+            reasons.append(f"{tier}: {attempt.reason}")
+    if not any(reason.startswith("T") for reason in reasons):
+        reasons.append("name absent")
+    return "; ".join(reasons)
+
+
+@
+
+The tiers are checked on invented register exports and invented names,
+which the first test checks against the real register: every tier on
+its own case, the unanimity rule, the restriction to a place and its
+fallback, the genitive rule, the guard against an answer that is only
+a municipality, adult education and abroad, and the order of the
+tiers.
+These tests are the resolver's own, moved here unchanged.
+
+<<[[test_resolve_schools.py]]>>=
+<<resolver tests>>
+@
+
+<<resolver tests>>=
+"""Tests of resolve_schools on invented register exports.
+
+Every school and municipality name here is invented;
+test_invented_names_absent checks that none occurs in the mirrored
+register.
+"""
+
+import csv
+import os
+
+import pytest
+
+import resolve_schools as R
+
+HEADER = (
+    "Skola;Skol-enhetskod;Skolkommun;Kommun-kod;Typ av huvudman;"
+    "Huvudman;Huvudman orgnr;"
+)
+INVENTED = (
+    "fjällmora",
+    "västerkvarn",
+    "okändby",
+    "quillberg",
+    "zorba",
+    "ugglebo",
+    "glimmerskog",
+    "ekhamre",
+    "tranbacka",
+    "lummerdal",
+    "snöklinta",
+)
+REAL_REGISTER = os.path.join(R.VT_DEBUG, "skolenheter")
+
+
+def export(rows):
+    """Return the text of an invented SIRIS export with these rows."""
+    lines = ["﻿Statistik från en påhittad källa", "", "Test", "", HEADER]
+    for name, code, kommun, kind in rows:
+        lines.append(f"{name};{code};{kommun};0000;{kind};X;0;")
+    return "\n".join(lines) + "\n"
+
+
+def make_registers(directory, files):
+    """Write invented exports to directory; return the loaded Registers.
+
+    files maps a file name such as "gymnasieskola-2023.csv" to its
+    rows; a form without a file gets an empty export.
+    """
+    files = dict(files)
+    for form in R.FORMS:
+        if not any(name.startswith(form) for name in files):
+            files[f"{form}-2020.csv"] = []
+    for name, rows in files.items():
+        with open(os.path.join(directory, name), "w", encoding="utf-8") as f:
+            f.write(export(rows))
+    return R.load(str(directory))
+
+
+EVERY_TIER = {(tier, form) for tier in ("T2", "T3") for form in R.FORMS}
+
+
+def resolve(registers, answer, stage="gymnasiet", accepted=EVERY_TIER):
+    """Resolve one answer with every tier accepted."""
+    return R.resolve(answer, stage, registers, accepted)
+
+
+def test_invented_names_absent():
+    """No invented name occurs in the real register."""
+    if not os.path.isdir(REAL_REGISTER):
+        pytest.skip("no mirrored register")
+    registers = R.load(REAL_REGISTER)
+    for form in R.FORMS:
+        for unit in registers.units[form]:
+            words = set(R.raw_tokens(unit.raw)) | set(unit.kommun)
+            for word in words:
+                assert not any(name in word for name in INVENTED), word
+
+
+def test_t1_resolves_exact_name_in_stage_year(tmp_path):
+    """T1: the strict lookup in the stage's register year."""
+    registers = make_registers(
+        tmp_path,
+        {
+            "gymnasieskola-2023.csv": [
+                ("Zorbagymnasiet", "1", "Fjällmora", "Kommunal")
+            ]
+        },
+    )
+    result = resolve(registers, "Zorbagymnasiet, Fjällmora")
+    assert (result.type, result.tier) == ("kommunal", "T1")
+
+
+def test_t1_region_is_other(tmp_path):
+    """T1: a region principal gives other."""
+    registers = make_registers(
+        tmp_path,
+        {
+            "gymnasieskola-2023.csv": [
+                ("Ugglebo naturbruk", "1", "Fjällmora", "Region")
+            ]
+        },
+    )
+    result = resolve(registers, "Ugglebo naturbruk, Fjällmora")
+    assert (result.type, result.tier) == ("other", "T1")
+
+
+def test_t2_finds_name_in_other_year(tmp_path):
+    """T2: the exact name in a year T1 does not read."""
+    registers = make_registers(
+        tmp_path,
+        {
+            "gymnasieskola-2023.csv": [],
+            "gymnasieskola-2016.csv": [
+                ("Zorbagymnasiet", "1", "Fjällmora", "Enskild")
+            ],
+        },
+    )
+    result = resolve(registers, "Zorbagymnasiet, Okändby")
+    assert (result.type, result.tier) == ("enskild", "T2")
+
+
+def test_t3_relaxed_name(tmp_path):
+    """T3: generic words and suffixes dropped, register extras allowed."""
+    registers = make_registers(
+        tmp_path,
+        {
+            "gymnasieskola-2023.csv": [
+                ("Zorba gy. Tranbacka 2", "1", "Fjällmora", "Enskild")
+            ]
+        },
+    )
+    result = resolve(registers, "Zorbagymnasium, Fjällmora")
+    assert (result.type, result.tier) == ("enskild", "T3")
+
+
+def test_t3_compound_and_separate_generic_word(tmp_path):
+    """T3: "Lummerdal skola" matches "Lummerdalskolan"."""
+    registers = make_registers(
+        tmp_path,
+        {
+            "grundskola-2020.csv": [
+                ("Lummerdalskolan", "1", "Västerkvarn", "Kommunal")
+            ]
+        },
+    )
+    result = resolve(registers, "Lummerdal skola", stage="högstadiet")
+    assert (result.type, result.tier) == ("kommunal", "T3")
+
+
+def test_unanimity_refuses_mixed_types(tmp_path):
+    """T2/T3 resolve only when all remaining candidates agree."""
+    registers = make_registers(
+        tmp_path,
+        {
+            "gymnasieskola-2023.csv": [
+                ("Zorbagymnasiet", "1", "Fjällmora", "Kommunal"),
+                ("Zorbagymnasiet", "2", "Västerkvarn", "Enskild"),
+            ]
+        },
+    )
+    result = resolve(registers, "Zorbagymnasiet, Okändby")
+    assert result.type == ""
+    assert "disagree" in result.reason
+
+
+def test_unanimity_over_years(tmp_path):
+    """A unit that changed principal over the years is ambiguous."""
+    registers = make_registers(
+        tmp_path,
+        {
+            "gymnasieskola-2023.csv": [],
+            "gymnasieskola-2016.csv": [
+                ("Zorbagymnasiet", "1", "Fjällmora", "Kommunal")
+            ],
+            "gymnasieskola-2019.csv": [
+                ("Zorbagymnasiet", "1", "Fjällmora", "Enskild")
+            ],
+        },
+    )
+    assert resolve(registers, "Zorbagymnasiet, Fjällmora").type == ""
+
+
+def test_municipality_restriction(tmp_path):
+    """The place keeps only the candidates in that municipality."""
+    registers = make_registers(
+        tmp_path,
+        {
+            "gymnasieskola-2023.csv": [],
+            "gymnasieskola-2016.csv": [
+                ("Zorbagymnasiet", "1", "Fjällmora", "Kommunal"),
+                ("Zorbagymnasiet", "2", "Västerkvarn", "Enskild"),
+            ],
+        },
+    )
+    result = resolve(registers, "Zorbagymnasiet, Västerkvarn")
+    assert (result.type, result.tier) == ("enskild", "T2")
+    result = resolve(registers, "Zorba, Okändby (Fjällmora)")
+    assert (result.type, result.tier) == ("kommunal", "T3")
+
+
+def test_municipality_restriction_falls_back(tmp_path):
+    """No candidate in the named place: all municipalities are kept."""
+    registers = make_registers(
+        tmp_path,
+        {
+            "gymnasieskola-2023.csv": [
+                ("Ekhamre gymnasium", "1", "Fjällmora", "Enskild"),
+                ("Tranbacka gymnasium", "2", "Västerkvarn", "Kommunal"),
+            ]
+        },
+    )
+    result = resolve(registers, "Ekhamre, Västerkvarn")
+    assert (result.type, result.tier) == ("enskild", "T3")
+
+
+def test_genitive_rule():
+    """Tokens equal but for one final s compare equal, nothing more."""
+    assert R.eq("quillberg", "quillbergs")
+    assert R.eq("quillbergs", "quillberg")
+    assert not R.eq("quillberg", "quillbergss")
+    assert not R.eq("quillber", "quillbergs")
+
+
+def test_genitive_rule_resolves(tmp_path):
+    """T3 matches "Quillberg" against the register's "Quillbergs"."""
+    registers = make_registers(
+        tmp_path,
+        {
+            "gymnasieskola-2023.csv": [
+                ("Quillbergs gymnasium NA", "1", "Fjällmora", "Kommunal")
+            ]
+        },
+    )
+    result = resolve(registers, "Quillberg, Fjällmora")
+    assert (result.type, result.tier) == ("kommunal", "T3")
+
+
+def test_municipality_token_guard(tmp_path):
+    """T3 needs one answer token that is not a municipality name."""
+    registers = make_registers(
+        tmp_path,
+        {
+            "gymnasieskola-2023.csv": [
+                (
+                    "Fjällmora gymnasieskola, enhet A",
+                    "1",
+                    "Fjällmora",
+                    "Kommunal",
+                )
+            ]
+        },
+    )
+    result = resolve(registers, "Fjällmora gymnasium")
+    assert result.type == ""
+    assert "only municipality tokens" in result.reason
+
+
+def test_municipality_token_matches_unit_municipality(tmp_path):
+    """A trailing municipality may name the unit's municipality."""
+    registers = make_registers(
+        tmp_path,
+        {
+            "gymnasieskola-2023.csv": [
+                ("Snöklinta gymnasium", "1", "Fjällmora", "Enskild"),
+                ("Snöklinta gymnasium", "2", "Västerkvarn", "Kommunal"),
+            ]
+        },
+    )
+    result = resolve(registers, "Snöklinta gymnasium Västerkvarn")
+    assert (result.type, result.tier) == ("kommunal", "T3")
+
+
+def test_komvux_before_t2(tmp_path):
+    """Adult education is other, even when the register has the name."""
+    registers = make_registers(
+        tmp_path,
+        {
+            "gymnasieskola-2023.csv": [],
+            "gymnasieskola-2016.csv": [
+                ("Komvux Fjällmora", "1", "Fjällmora", "Kommunal")
+            ],
+        },
+    )
+    result = resolve(registers, "Komvux Fjällmora")
+    assert (result.type, result.tier) == ("other", "komvux")
+
+
+def test_abroad(tmp_path):
+    """A country as place is other, by T1 or by the place's words."""
+    registers = make_registers(tmp_path, {})
+    result = resolve(registers, "Glimmerskog lukio, Finland")
+    assert (result.type, result.tier) == ("other", "abroad")
+    result = resolve(registers, "Glimmerskog school, Tranbacka China.")
+    assert (result.type, result.tier) == ("other", "abroad")
+
+
+def test_sweden_is_not_abroad(tmp_path):
+    """A trailing ", Sweden" is dropped and the school found."""
+    registers = make_registers(
+        tmp_path,
+        {
+            "gymnasieskola-2023.csv": [],
+            "gymnasieskola-2016.csv": [
+                ("Zorbagymnasiet", "1", "Fjällmora", "Enskild")
+            ],
+        },
+    )
+    result = resolve(registers, "Zorbagymnasiet, Fjällmora, Sweden")
+    assert (result.type, result.tier) == ("enskild", "T2")
+
+
+def test_tier_order(tmp_path):
+    """T1 before T2 before T3; a tier not accepted is skipped."""
+    registers = make_registers(
+        tmp_path,
+        {
+            "gymnasieskola-2023.csv": [
+                ("Zorbagymnasiet", "1", "Fjällmora", "Kommunal"),
+                ("Quillbergs gymnasium NA", "2", "Fjällmora", "Kommunal"),
+            ],
+            "gymnasieskola-2016.csv": [
+                ("Ugglebo gymnasium", "3", "Västerkvarn", "Enskild"),
+            ],
+        },
+    )
+    assert resolve(registers, "Zorbagymnasiet, Fjällmora").tier == "T1"
+    assert resolve(registers, "Ugglebo gymnasium").tier == "T2"
+    assert resolve(registers, "Quillberg").tier == "T3"
+    only_t2 = {("T2", "gymnasieskola")}
+    result = resolve(registers, "Quillberg", accepted=only_t2)
+    assert result.type == ""
+    assert "T3 resolves it but is not accepted" in result.reason
+
+
+@
+
+The formal validation applies each looser tier alone to the answers
+the strict tier resolved and counts how often it gives the same type.
+It is weak, and this is why: the strict tier's answers are exact
+names, so a looser tier finds the same schools and cannot disagree.
+The leave-own-name-out check is harder: it removes every unit with the
+answer's own name before the relaxed tier looks, as if the school were
+not in the register, and counts how often the tier still gets the type
+right.
+
+<<resolver>>=
+def validate(results):
+    """Return the validation of T2 and T3 against T1.
+
+    For every answer T1 resolved to kommunal or enskild, each tier is
+    applied alone.  Returns {(tier, group): (base, judged, agreeing)}
+    where group is a school form or "pooled", base counts the
+    T1-resolved answers, judged those the tier gives a type, and
+    agreeing those where that type is T1's.
+    """
+    counts = collections.Counter()
+    for result in results:
+        if result.t1 not in (KOMMUNAL, ENSKILD):
+            continue
+        form = STAGE_REGISTERS[result.stage][0]
+        for tier, attempt in (("T2", result.t2), ("T3", result.t3)):
+            for group in (form, "pooled"):
+                counts[(tier, group, "base")] += 1
+                if attempt.type:
+                    counts[(tier, group, "judged")] += 1
+                    if attempt.type == result.t1:
+                        counts[(tier, group, "agree")] += 1
+    return {
+        (tier, group): (
+            counts[(tier, group, "base")],
+            counts[(tier, group, "judged")],
+            counts[(tier, group, "agree")],
+        )
+        for tier in ("T2", "T3")
+        for group in FORMS + ("pooled",)
+    }
+
+
+def own_names(answer):
+    """Return the answer's own normalised school names.
+
+    Both the raw school part (as T1 reads it) and the cleaned one (as
+    T2 and T3 read it), each through normalize_school.
+    """
+    return frozenset(
+        normalize_school(parse_answer(text)[0])
+        for text in (answer, clean(answer))
+    )
+
+
+def leave_own_name_out(results, registers):
+    """Return the harder check of T3 against T1.
+
+    For every answer T1 resolved to kommunal or enskild, every unit
+    whose normalised base name (normalize_school of unit_name, any
+    year) equals the answer's own normalised name is removed, and T3
+    is applied to the units left.  Sibling units whose names carry a
+    suffix stay.  Returns {group: (base, resolved, agreeing)} for the
+    two school forms and "pooled".
+    """
+    counts = collections.Counter()
+    for result in results:
+        if result.t1 not in (KOMMUNAL, ENSKILD):
+            continue
+        form = STAGE_REGISTERS[result.stage][0]
+        attempt = try_t3(
+            result.answer, form, registers, own_names(result.answer)
+        )
+        for group in (form, "pooled"):
+            counts[(group, "base")] += 1
+            if attempt.type:
+                counts[(group, "resolved")] += 1
+                counts[(group, "agree")] += attempt.type == result.t1
+    return {
+        group: tuple(
+            counts[(group, kind)] for kind in ("base", "resolved", "agree")
+        )
+        for group in FORMS + ("pooled",)
+    }
+
+
+@
+
+A looser tier is formally accepted for a school form when it agrees
+with the strict one on at least 95\,\% of at least twenty answers,
+pooled over all stages where a form has fewer.
+
+<<resolver>>=
+MIN_JUDGED = 20
+MIN_AGREEMENT = 0.95
+
+
+def accept(validation):
+    """Return the set of (tier, form) the validation accepts.
+
+    A tier is accepted for a form when it agrees with T1 on at least
+    95 % of at least 20 judged answers of that form; a form with fewer
+    than 20 judged answers is judged on all four stages pooled.
+    """
+    accepted = set()
+    for tier in ("T2", "T3"):
+        for form in FORMS:
+            _, judged, agree = validation[(tier, form)]
+            if judged < MIN_JUDGED:
+                _, judged, agree = validation[(tier, "pooled")]
+            if judged >= MIN_JUDGED and agree >= MIN_AGREEMENT * judged:
+                accepted.add((tier, form))
+    return accepted
+
+
+def resolve_all(students, registers, accepted=None):
+    """Resolve every stage of every student; return the accepted set.
+
+    With accepted None, T2 and T3 are first applied alone to validate
+    them (validate, accept), and the result is then resolved with the
+    tiers accepted.  Returns ({login: [Resolution]}, validation,
+    accepted).
+    """
+
+    def run(tiers):
+        return {
+            login: [
+                resolve(answers[stage], stage, registers, tiers)
+                for stage in SCHOOL_STAGES
+            ]
+            for login, answers in students
+        }
+
+    first = run(accepted if accepted is not None else set())
+    validation = validate(
+        [result for results in first.values() for result in results]
+    )
+    if accepted is None:
+        accepted = accept(validation)
+    return run(accepted), validation, accepted
+
+
+@
+
+The validation's arithmetic and the acceptance threshold are checked on
+hand-built resolutions, and the school key on invented names.
+
+<<resolver tests>>=
+def judged(t1, t2, t3, stage="gymnasiet"):
+    """Return a Resolution as validate() reads it."""
+    return R.Resolution(
+        answer="x",
+        stage=stage,
+        t1=t1,
+        t2=R.Attempt(type=t2),
+        t3=R.Attempt(type=t3),
+    )
+
+
+def test_validation_arithmetic():
+    """validate() counts base, judged and agreeing answers per group."""
+    results = [
+        judged("kommunal", "kommunal", None),
+        judged("enskild", "kommunal", "enskild"),
+        judged("enskild", None, None, stage="lågstadiet"),
+        judged(None, "kommunal", "kommunal"),
+        judged("other", "other", "other"),
+    ]
+    validation = R.validate(results)
+    assert validation[("T2", "gymnasieskola")] == (2, 2, 1)
+    assert validation[("T3", "gymnasieskola")] == (2, 1, 1)
+    assert validation[("T2", "grundskola")] == (1, 0, 0)
+    assert validation[("T2", "pooled")] == (3, 2, 1)
+
+
+def test_acceptance_threshold():
+    """95 % of at least 20 judged; fewer than 20 fall back to pooled."""
+    empty = {(t, g): (0, 0, 0) for t in ("T2", "T3") for g in R.FORMS}
+    validation = dict(empty)
+    validation[("T2", "pooled")] = (0, 0, 0)
+    validation[("T3", "pooled")] = (0, 0, 0)
+    validation[("T2", "grundskola")] = (20, 20, 19)
+    validation[("T3", "grundskola")] = (20, 20, 18)
+    validation[("T2", "gymnasieskola")] = (19, 19, 19)
+    assert R.accept(validation) == {("T2", "grundskola")}
+    validation[("T2", "pooled")] = (39, 39, 38)
+    assert ("T2", "gymnasieskola") in R.accept(validation)
+
+
+def test_school_key_merges_siblings():
+    """Unit suffixes, codes and programme names are merged away."""
+    assert R.school_key("Quillbergs gymnasium NA") == R.school_key(
+        "Quillbergs gymnasium TE"
+    )
+    assert R.school_key("Zorba Ekonomiprogrammet") == R.school_key(
+        "Zorba Naturvetenskapsprogrammet"
+    )
+    assert R.school_key("Ugglebo gymnasieskola, enhet B") == R.school_key(
+        "Ugglebo gymnasieskola, skolenhet C"
+    )
+    assert R.school_key("Zorbagymnasiet") != R.school_key("Ugglebo gymnasium")
+
+
+@
+
+The students are the consenting ones in the coding sheet, matched on a
+case-folded login.
+
+<<resolver>>=
+def read_students(sheet_path, consent_path):
+    """Return [(login, {stage: answer})] of the consenting students."""
+    with open(consent_path, newline="", encoding="utf-8-sig") as consent:
+        consenting = {
+            row["login"].strip().casefold() for row in csv.DictReader(consent)
+        }
+    students = []
+    with open(sheet_path, newline="", encoding="utf-8-sig") as sheet:
+        for row in csv.DictReader(sheet):
+            login = row["login"].strip()
+            if login.casefold() not in consenting:
+                continue
+            students.append(
+                (
+                    login,
+                    {
+                        stage: row.get(item) or ""
+                        for stage, item in zip(SCHOOL_STAGES, STAGE_ITEMS)
+                    },
+                )
+            )
+    students.sort(key=lambda student: student[0].casefold())
+    return students
+
+
+@
+
+Each resolved school gets a pseudonymous code, and the key from codes
+to schools stays in the data directory.
+String similarity ranks the candidates offered to the coder and is
+never used to resolve.
+
+<<resolver>>=
+def school_of(result):
+    """Return the one (form, school, kommun) a result names, or None."""
+    form = STAGE_REGISTERS[result.stage][0]
+    schools = {(form, unit.school, unit.kommun) for unit in result.candidates}
+    return next(iter(schools)) if len(schools) == 1 else None
+
+
+def assign_codes(resolved, registers):
+    """Return ({school: code}, [key rows]) for the resolved schools."""
+    schools = sorted(
+        {
+            school
+            for results in resolved.values()
+            for result in results
+            if (school := school_of(result))
+        }
+    )
+    codes, key = {}, []
+    numbers = collections.Counter()
+    for school in schools:
+        form = school[0]
+        numbers[form] += 1
+        code = f"{CODE_PREFIX[form]}{numbers[form]:03d}"
+        codes[school] = code
+        units = [
+            unit
+            for unit in registers.units[form]
+            if (form, unit.school, unit.kommun) == school
+        ]
+        key.append(
+            {
+                "code": code,
+                "form": form,
+                "school": min(unit.raw for unit in units),
+                "kommun": min(unit.kommun_raw for unit in units),
+                "type": "/".join(
+                    sorted(
+                        {TYPE_OF_HUVUDMAN.get(u.huvudman, "?") for u in units}
+                    )
+                ),
+                "unit_codes": " ".join(sorted({unit.code for unit in units})),
+            }
+        )
+    return codes, key
+
+
+def nearest(answer, form, registers, count=5):
+    """Return the count register schools most similar to the answer.
+
+    Ranks distinct (name, municipality, type) by difflib ratio of the
+    normalised school part to the normalised register name; for the
+    worklist only.
+    """
+    school, _ = parse_answer(clean(answer))
+    matcher = difflib.SequenceMatcher(autojunk=False)
+    matcher.set_seq2(normalize_school(school))
+    scored = {}
+    for unit in registers.units[form]:
+        matcher.set_seq1(unit.name)
+        if matcher.real_quick_ratio() < 0.3:
+            continue
+        label = (
+            unit.raw,
+            unit.kommun_raw,
+            TYPE_OF_HUVUDMAN.get(unit.huvudman, unit.huvudman),
+        )
+        ratio = matcher.ratio()
+        if ratio > scored.get(label, -1):
+            scored[label] = ratio
+    ranked = sorted(scored.items(), key=lambda item: (-item[1], item[0]))
+    return [
+        f"{name} ({kommun}, {kind}; {ratio:.2f})"
+        for (name, kommun, kind), ratio in ranked[:count]
+    ]
+
+
+@
+
+A unit is \enquote{sure} only when the strict tier or the exact name
+resolved one school within the municipality the student named; only
+such units are counted as single schools.
+
+<<resolver>>=
+WITHIN, FALLBACK, NO_KOMMUN = "within", "fallback", "no municipality"
+
+
+def place_status(result, registers):
+    """Return how a resolution's candidates relate to the stated place.
+
+    The stated municipalities are those the answer's place names, or,
+    when it names none, those its school part names.  "within": some
+    candidate lies in one of them, so restrict() kept only those (T1
+    always, since its key holds the place); "fallback": municipalities
+    are stated but no candidate lies there, so all were kept; "no
+    municipality": none is stated (a district, a locality or nothing),
+    so all municipalities were searched.  Empty for komvux, abroad and
+    unresolved answers.
+    """
+    if result.tier == "T1":
+        return WITHIN
+    if result.tier not in ("T2", "T3"):
+        return ""
+    school, place = parse_answer(clean(result.answer))
+    places = place_kommuner(place, registers.kommuner) or place_kommuner(
+        school, registers.kommuner
+    )
+    if not places:
+        return NO_KOMMUN
+    if any(
+        same_kommun(unit.kommun, kommun)
+        for unit in result.candidates
+        for kommun in places
+    ):
+        return WITHIN
+    return FALLBACK
+
+
+def unit_sure(result, registers):
+    """Return 1 when T1 or T2 resolved one school within the place."""
+    return int(
+        result.tier in ("T1", "T2")
+        and place_status(result, registers) == WITHIN
+        and school_of(result) is not None
+    )
+
+
+@
+
+Every resolution by a looser tier was judged by hand from the answer
+and the register, and the judgements are kept apart from the rule's
+output, in their own file and columns; they never change a type.
+
+<<resolver>>=
+HANDCHECK_FILE = "handcheck.csv"
+HANDCHECK_COLUMNS = [
+    "stage",
+    "answer",
+    "tier",
+    "used_in",
+    "place",
+    "students",
+    "candidates",
+    "judgement",
+    "geo_knowledge",
+    "reason",
+]
+JUDGEMENTS = ("right", "wrong", "undecidable")
+
+
+def answer_key(stage, answer, tier):
+    """Return the key of a distinct (stage, answer, tier) judgement."""
+    return stage, " ".join((answer or "").split()), tier
+
+
+def read_handcheck(path):
+    """Return {(stage, answer): row} of the judgements in path."""
+    if not os.path.exists(path):
+        return {}
+    with open(path, newline="", encoding="utf-8") as table:
+        return {
+            answer_key(row["stage"], row["answer"], row["tier"]): row
+            for row in csv.DictReader(table)
+        }
+
+
+def judgement_of(result, handcheck):
+    """Return the hand-check judgement of a T2/T3 resolution, or ""."""
+    if result.tier not in ("T2", "T3"):
+        return ""
+    key = answer_key(result.stage, result.answer, result.tier)
+    row = handcheck.get(key, {})
+    judgement = (row.get("judgement") or "").strip()
+    return judgement if judgement in JUDGEMENTS else ""
+
+
+def candidate_summary(result, count=6):
+    """Return the distinct candidate schools of a result, briefly."""
+    labels = sorted(
+        {
+            f"{unit.raw} ({unit.kommun_raw},"
+            f" {TYPE_OF_HUVUDMAN.get(unit.huvudman, unit.huvudman)})"
+            for unit in result.candidates
+        }
+    )
+    more = f" | +{len(labels) - count} more" if len(labels) > count else ""
+    return " | ".join(labels[:count]) + more
+
+
+def handcheck_rows(resolutions, registers, handcheck):
+    """Return the rows of handcheck.csv, keeping existing judgements.
+
+    resolutions maps a label ("rule", "primary") to a resolution; one
+    row is written per distinct (stage, answer, tier) that T2 or T3
+    resolved in any of them, with the labels that use it.
+    """
+    distinct, used = {}, collections.defaultdict(set)
+    students = collections.Counter()
+    for label, resolved in resolutions.items():
+        for results in resolved.values():
+            for result in results:
+                if result.tier not in ("T2", "T3"):
+                    continue
+                key = answer_key(result.stage, result.answer, result.tier)
+                distinct.setdefault(key, result)
+                used[key].add(label)
+                students[(label, key)] += 1
+    for key in distinct:
+        students[key] = students[(min(used[key]), key)]
+    order = {stage: index for index, stage in enumerate(SCHOOL_STAGES)}
+    rows = []
+    for key in sorted(distinct, key=lambda k: (order[k[0]], k[1], k[2])):
+        result = distinct[key]
+        old = handcheck.get(key, {})
+        rows.append(
+            {
+                "stage": key[0],
+                "answer": key[1],
+                "tier": key[2],
+                "used_in": " ".join(sorted(used[key])),
+                "place": place_status(result, registers),
+                "students": students[key],
+                "candidates": candidate_summary(result),
+                "judgement": old.get("judgement", ""),
+                "geo_knowledge": old.get("geo_knowledge", ""),
+                "reason": old.get("reason", ""),
+            }
+        )
+    return rows
+
+
+@
+
+The hand-check decides the primary resolution: a formally accepted
+tier is used for a school form only when at most 5\,\% of its judged
+resolutions there are wrong or undecidable, every one of them judged.
+
+<<resolver>>=
+MAX_BAD_SHARE = 0.05
+
+
+def handcheck_counts(resolved, registers, handcheck):
+    """Return the hand-check tallies of the T2/T3 resolutions.
+
+    Returns {(tier, form, place, judgement): [student rows, distinct
+    answers]}, where place is a place_status or "all" and judgement is
+    one of JUDGEMENTS, "unjudged" or "judged".
+    """
+    counts = collections.defaultdict(lambda: [0, 0])
+    seen = set()
+    for results in resolved.values():
+        for result in results:
+            if result.tier not in ("T2", "T3"):
+                continue
+            form = STAGE_REGISTERS[result.stage][0]
+            judgement = judgement_of(result, handcheck) or "unjudged"
+            key = answer_key(result.stage, result.answer, result.tier)
+            first = key not in seen
+            seen.add(key)
+            for place in ("all", place_status(result, registers)):
+                kinds = [judgement]
+                if judgement != "unjudged":
+                    kinds.append("judged")
+                for kind in kinds:
+                    entry = counts[(result.tier, form, place, kind)]
+                    entry[0] += 1
+                    entry[1] += first
+    return counts
+
+
+def primary_tiers(accepted, counts):
+    """Return the (tier, form) of the primary resolution (rule A).
+
+    A formally accepted tier is primary for a school form when every
+    one of its resolutions there is judged and (wrong + undecidable) /
+    judged <= 5 %, counted over student rows.
+    """
+    primary = set()
+    for tier, form in accepted:
+        judged = counts.get((tier, form, "all", "judged"), [0, 0])[0]
+        unjudged = counts.get((tier, form, "all", "unjudged"), [0, 0])[0]
+        bad = sum(
+            counts.get((tier, form, "all", kind), [0, 0])[0]
+            for kind in ("wrong", "undecidable")
+        )
+        if judged and not unjudged and bad <= MAX_BAD_SHARE * judged:
+            primary.add((tier, form))
+    return primary
+
+
+@
+
+The resolution, the key and the worklist are written owner-only.
+
+<<resolver>>=
+def stage_columns():
+    """Return the column names of schools-resolution.csv."""
+    columns = ["login"]
+    for stage in SCHOOL_STAGES:
+        columns += [
+            f"answered_{stage}",
+            f"type_{stage}",
+            f"tier_{stage}",
+            f"unit_{stage}",
+            f"unit_sure_{stage}",
+            f"handcheck_{stage}",
+        ]
+    return columns
+
+
+def write_csv(path, columns, rows):
+    """Write rows to path as CSV, readable by the owner only."""
+    with open(path, "w", newline="", encoding="utf-8") as out:
+        writer = csv.DictWriter(out, fieldnames=columns, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+    os.chmod(path, 0o600)
+
+
+def write_outputs(out_dir, resolved, registers, handcheck=None):
+    """Write the three output files; return (codes, worklist rows)."""
+    handcheck = handcheck or {}
+    codes, key = assign_codes(resolved, registers)
+    rows, worklist = [], []
+    for login, results in resolved.items():
+        row = {"login": login}
+        for result in results:
+            stage = result.stage
+            school = school_of(result) if result.type else None
+            row[f"answered_{stage}"] = int(result.answered)
+            row[f"type_{stage}"] = result.type
+            row[f"tier_{stage}"] = result.tier
+            row[f"unit_{stage}"] = codes.get(school, "") if school else ""
+            row[f"unit_sure_{stage}"] = unit_sure(result, registers)
+            row[f"handcheck_{stage}"] = judgement_of(result, handcheck)
+            if result.answered and not result.type:
+                form = STAGE_REGISTERS[stage][0]
+                entry = {
+                    "login": login,
+                    "stage": stage,
+                    "answer": " ".join(result.answer.split()),
+                    "reason": result.reason,
+                }
+                for number, candidate in enumerate(
+                    nearest(result.answer, form, registers), start=1
+                ):
+                    entry[f"candidate_{number}"] = candidate
+                worklist.append(entry)
+        rows.append(row)
+    write_csv(
+        os.path.join(out_dir, "schools-resolution.csv"), stage_columns(), rows
+    )
+    write_csv(
+        os.path.join(out_dir, "schools-key.csv"),
+        ["code", "form", "school", "kommun", "type", "unit_codes"],
+        key,
+    )
+    write_csv(
+        os.path.join(out_dir, "schools-to-verify.csv"),
+        ["login", "stage", "answer", "reason"]
+        + [f"candidate_{number}" for number in range(1, 6)],
+        worklist,
+    )
+    return codes, worklist
+
+
+@
+
+The run's report gives counts only.
+
+<<resolver>>=
+def summary(resolved, validation, accepted, codes, worklist, harder=None):
+    """Return the run's report as text: counts only, no names."""
+    lines = ["validation (T1-resolved kommunal/enskild answers):"]
+    for (tier, group), (base, judged, agree) in sorted(validation.items()):
+        coverage = judged / base if base else 0
+        share = agree / judged if judged else 0
+        lines.append(
+            f"  {tier} {group}: base {base}, judged {judged},"
+            f" agree {agree} ({share:.1%}), coverage {coverage:.1%}"
+        )
+    lines.append(f"accepted: {sorted(accepted)}")
+    if harder:
+        lines.append("leave-own-name-out (T3 without the exact name):")
+        for group, (base, found, agree) in harder.items():
+            lines.append(
+                f"  {group}: base {base}, T3 resolves {found},"
+                f" agree {agree}"
+            )
+    lines.append("stage: kommunal enskild other unresolved no-answer | tiers")
+    for index, stage in enumerate(SCHOOL_STAGES):
+        results = [res[index] for res in resolved.values()]
+        types = collections.Counter(r.type for r in results if r.answered)
+        tiers = collections.Counter(r.tier for r in results if r.type)
+        blank = sum(not r.answered for r in results)
+        lines.append(
+            f"  {stage}: {types[KOMMUNAL]} {types[ENSKILD]} {types[OTHER]}"
+            f" {types['']} {blank} | "
+            + " ".join(
+                f"{tier}={tiers[tier]}"
+                for tier in ("T1", "T2", "T3", "komvux", "abroad")
+            )
+        )
+    gymnasium = collections.Counter(
+        row
+        for results in resolved.values()
+        for result in results
+        if result.stage == "gymnasiet"
+        and (row := codes.get(school_of(result)) if result.type else None)
+    )
+    lines.append(f"worklist rows: {len(worklist)}")
+    lines.append(
+        "gymnasium codes with >=5 students:"
+        f" {sum(count >= 5 for count in gymnasium.values())}"
+    )
+    return "\n".join(lines)
+
+
+def handcheck_report(counts, primary):
+    """Return the hand-check tallies as text (counts only, no names)."""
+    lines = ["hand-check (student rows / distinct answers):"]
+    for tier in ("T2", "T3"):
+        for form in FORMS:
+            for place in ("all", WITHIN, FALLBACK, NO_KOMMUN):
+                cells = [
+                    f"{kind} {'/'.join(map(str, counts[key]))}"
+                    for kind in ("judged",) + JUDGEMENTS + ("unjudged",)
+                    if (key := (tier, form, place, kind)) in counts
+                ]
+                if cells:
+                    lines.append(
+                        f"  {tier} {form} {place}: " + ", ".join(cells)
+                    )
+    lines.append(f"primary: {sorted(primary)}")
+    return "\n".join(lines)
+
+
+def rerun(students, registers, tiers):
+    """Resolve every student with exactly these (tier, form) used."""
+    return {
+        login: [
+            resolve(answers[stage], stage, registers, tiers)
+            for stage in SCHOOL_STAGES
+        ]
+        for login, answers in students
+    }
+
+
+def stage_table(resolved):
+    """Return per-stage counts of types and tiers as text."""
+    lines = []
+    for index, stage in enumerate(SCHOOL_STAGES):
+        results = [res[index] for res in resolved.values()]
+        types = collections.Counter(r.type for r in results if r.answered)
+        tiers = collections.Counter(r.tier for r in results if r.type)
+        blank = sum(not r.answered for r in results)
+        lines.append(
+            f"  {stage}: kom {types[KOMMUNAL]} ens {types[ENSKILD]}"
+            f" other {types[OTHER]} unres {types['']} blank {blank} | "
+            + " ".join(
+                f"{tier}={tiers[tier]}"
+                for tier in ("T1", "T2", "T3", "komvux", "abroad")
+            )
+        )
+    return "\n".join(lines)
+
+
+HAND_CHECK_SEED = 20261201
+HAND_CHECK_SIZE = 30
+
+
+def hand_check_sample(resolved):
+    """Return the seeded sample of answers resolved only by T2 or T3."""
+    pool = [
+        (login, result)
+        for login, results in resolved.items()
+        for result in results
+        if result.tier in ("T2", "T3")
+    ]
+    if len(pool) <= HAND_CHECK_SIZE:
+        return pool
+    return random.Random(HAND_CHECK_SEED).sample(pool, HAND_CHECK_SIZE)
+
+
+@
+
+The command line runs the whole resolution and writes its files; the
+derive stage calls the same functions instead.
+
+<<resolver>>=
+def main(argv=None):
+    """Run the resolution from the command line."""
+    parser = argparse.ArgumentParser(
+        description=(__doc__ or "").split("\n")[0]
+    )
+    parser.add_argument("--sheet", required=True)
+    parser.add_argument("--consent", required=True)
+    parser.add_argument("--registers", required=True)
+    parser.add_argument("--out-dir", required=True)
+    parser.add_argument(
+        "--hand-check",
+        action="store_true",
+        help="print the hand-check sample (private: names the schools)",
+    )
+    parser.add_argument(
+        "--write-handcheck",
+        action="store_true",
+        help="rewrite handcheck.csv, keeping the judgements in it",
+    )
+    args = parser.parse_args(argv)
+    os.umask(0o077)
+    os.makedirs(args.out_dir, mode=0o700, exist_ok=True)
+    registers = load(args.registers)
+    students = read_students(args.sheet, args.consent)
+    resolved, validation, accepted = resolve_all(students, registers)
+    handcheck_path = os.path.join(args.out_dir, HANDCHECK_FILE)
+    handcheck = read_handcheck(handcheck_path)
+    counts = handcheck_counts(resolved, registers, handcheck)
+    primary = primary_tiers(accepted, counts)
+    primary_resolved = rerun(students, registers, primary)
+    if args.write_handcheck:
+        write_csv(
+            handcheck_path,
+            HANDCHECK_COLUMNS,
+            handcheck_rows(
+                {"rule": resolved, "primary": primary_resolved},
+                registers,
+                handcheck,
+            ),
+        )
+    codes, worklist = write_outputs(
+        args.out_dir, resolved, registers, handcheck
+    )
+    harder = leave_own_name_out(
+        [result for results in resolved.values() for result in results],
+        registers,
+    )
+    print(summary(resolved, validation, accepted, codes, worklist, harder))
+    print("rule resolution " + handcheck_report(counts, primary))
+    primary_counts = handcheck_counts(primary_resolved, registers, handcheck)
+    print("primary resolution " + handcheck_report(primary_counts, primary))
+    subsets = {
+        "T1 only": set(),
+        "T1+T2": {pair for pair in accepted if pair[0] == "T2"},
+        "all tiers": accepted,
+        "primary": primary,
+    }
+    for name, tiers in subsets.items():
+        print(f"{name} {sorted(tiers)}:")
+        print(stage_table(rerun(students, registers, tiers)))
+    if args.hand_check:
+        for _, result in hand_check_sample(resolved):
+            print(f"\n[{result.tier} {result.type}] {result.answer!r}")
+            for unit in result.candidates[:8]:
+                print(f"    {unit.raw} | {unit.kommun_raw} | {unit.huvudman}")
+
+
+if __name__ == "__main__":
+    main()
+@
+
+The command line is checked on an invented sheet: two runs give
+byte-identical, owner-only files; consent is case-folded; the
+leave-own-name-out check, the synonym table, the place status, the
+sure unit, the primary rule and the hand-check file's round trip each
+on their own case.
+
+<<resolver tests>>=
+def write_inputs(directory):
+    """Write an invented sheet and consent file; return their paths."""
+    sheet = os.path.join(directory, "sheet.csv")
+    consent = os.path.join(directory, "consent.csv")
+    stages = list(R.STAGE_ITEMS)
+    with open(sheet, "w", newline="", encoding="utf-8") as out:
+        writer = csv.writer(out)
+        writer.writerow(["login"] + stages)
+        writer.writerow(
+            ["b@kth.se", "Lummerdalskolan", "", "", "Quillberg, Fjällmora"]
+        )
+        writer.writerow(
+            ["a@KTH.se", "", "Okänd", "", "Zorbagymnasiet, Fjällmora"]
+        )
+        writer.writerow(["c@kth.se", "Lummerdalskolan", "", "", ""])
+    with open(consent, "w", newline="", encoding="utf-8") as out:
+        out.write("login\nA@kth.se\nb@kth.se\n")
+    return sheet, consent
+
+
+def run_main(tmp_path, out_name, monkeypatch):
+    """Run the command line on invented inputs; return the out dir.
+
+    The invented sheet is far below 20 judged answers, so the
+    acceptance minimum is lowered to one for these runs.
+    """
+    monkeypatch.setattr(R, "MIN_JUDGED", 1)
+    registers = tmp_path / "reg"
+    registers.mkdir(exist_ok=True)
+    make_registers(
+        registers,
+        {
+            "gymnasieskola-2023.csv": [
+                ("Zorbagymnasiet", "1", "Fjällmora", "Kommunal"),
+                ("Quillbergs gymnasium NA", "2", "Fjällmora", "Enskild"),
+                ("Quillbergs gymnasium TE", "3", "Fjällmora", "Enskild"),
+            ],
+            "grundskola-2020.csv": [
+                ("Lummerdalskolan", "4", "Västerkvarn", "Kommunal"),
+            ],
+        },
+    )
+    sheet, consent = write_inputs(tmp_path)
+    out = tmp_path / out_name
+    R.main(
+        [
+            "--sheet",
+            sheet,
+            "--consent",
+            consent,
+            "--registers",
+            str(registers),
+            "--out-dir",
+            str(out),
+        ]
+    )
+    return out
+
+
+OUTPUTS = (
+    "schools-resolution.csv",
+    "schools-key.csv",
+    "schools-to-verify.csv",
+)
+
+
+def test_command_line_is_deterministic(tmp_path, monkeypatch):
+    """Two runs give byte-identical, owner-only files."""
+    first = run_main(tmp_path, "one", monkeypatch)
+    second = run_main(tmp_path, "two", monkeypatch)
+    for name in OUTPUTS:
+        assert (first / name).read_bytes() == (second / name).read_bytes()
+        assert (first / name).stat().st_mode & 0o777 == 0o600
+
+
+def test_command_line_rows(tmp_path, monkeypatch):
+    """Consent is case-folded; codes merge siblings; worklist rows."""
+    out = run_main(tmp_path, "out", monkeypatch)
+    with open(out / "schools-resolution.csv", encoding="utf-8") as f:
+        rows = {row["login"]: row for row in csv.DictReader(f)}
+    assert sorted(rows) == ["a@KTH.se", "b@kth.se"]
+    assert rows["b@kth.se"]["tier_gymnasiet"] == "T3"
+    assert rows["b@kth.se"]["type_gymnasiet"] == "enskild"
+    assert rows["b@kth.se"]["unit_gymnasiet"].startswith("GY")
+    assert rows["a@KTH.se"]["answered_lågstadiet"] == "0"
+    assert rows["a@KTH.se"]["tier_gymnasiet"] == "T1"
+    with open(out / "schools-to-verify.csv", encoding="utf-8") as f:
+        worklist = list(csv.DictReader(f))
+    assert [(r["login"], r["stage"]) for r in worklist] == [
+        ("a@KTH.se", "mellanstadiet")
+    ]
+
+
+def test_leave_own_name_out(tmp_path):
+    """Units of the answer's exact name are removed; siblings stay."""
+    registers = make_registers(
+        tmp_path,
+        {
+            "gymnasieskola-2023.csv": [
+                ("Zorbagymnasiet", "1", "Fjällmora", "Kommunal"),
+                ("Zorbagymnasiet NA", "2", "Fjällmora", "Kommunal"),
+                ("Quillbergs gymnasium", "3", "Fjällmora", "Enskild"),
+                ("Ugglebo gymnasium", "4", "Västerkvarn", "Kommunal"),
+                ("Ugglebo gymnasium TE", "5", "Västerkvarn", "Enskild"),
+            ]
+        },
+    )
+    results = [
+        resolve(registers, answer)
+        for answer in (
+            "Zorbagymnasiet, Fjällmora",
+            "Quillbergs gymnasium, Fjällmora",
+            "Ugglebo gymnasium, Västerkvarn",
+        )
+    ]
+    assert [result.tier for result in results] == ["T1"] * 3
+    harder = R.leave_own_name_out(results, registers)
+    assert harder["gymnasieskola"] == (3, 2, 1)
+    assert harder["grundskola"] == (0, 0, 0)
+
+
+def test_read_synonyms(tmp_path):
+    """The private synonym table is read from CSV; absent means empty."""
+    path = tmp_path / "synonyms.csv"
+    assert R.read_synonyms(str(path)) == {}
+    path.write_text("token,replacement\nZgy,zorba ekhamre\n", encoding="utf-8")
+    assert R.read_synonyms(str(path)) == {"zgy": ("zorba", "ekhamre")}
+
+
+def test_synonyms_apply_to_t3(tmp_path, monkeypatch):
+    """A synonym rewrites a token before T3 compares names."""
+    registers = make_registers(
+        tmp_path,
+        {
+            "gymnasieskola-2023.csv": [
+                ("Zorba gymnasium", "1", "Fjällmora", "Enskild")
+            ]
+        },
+    )
+    monkeypatch.setattr(R, "TOKEN_SYNONYMS", {})
+    assert resolve(registers, "Zgy, Fjällmora").type == ""
+    monkeypatch.setattr(R, "TOKEN_SYNONYMS", {"zgy": ("zorba",)})
+    result = resolve(registers, "Zgy, Fjällmora")
+    assert (result.type, result.tier) == ("enskild", "T3")
+
+
+def test_main_without_docstring(tmp_path, monkeypatch):
+    """main() runs when docstrings are stripped (python -OO)."""
+    monkeypatch.setattr(R, "__doc__", None)
+    out = run_main(tmp_path, "nodoc", monkeypatch)
+    assert (out / "schools-resolution.csv").exists()
+
+
+def test_place_status_and_unit_sure(tmp_path):
+    """within / fallback / no municipality; sure only T1/T2 within."""
+    registers = make_registers(
+        tmp_path,
+        {
+            "gymnasieskola-2023.csv": [
+                ("Zorbagymnasiet", "1", "Fjällmora", "Kommunal"),
+                ("Quillbergs gymnasium NA", "2", "Fjällmora", "Enskild"),
+            ],
+            "gymnasieskola-2016.csv": [
+                ("Ugglebo gymnasium", "3", "Västerkvarn", "Enskild"),
+            ],
+        },
+    )
+    cases = [
+        ("Zorbagymnasiet, Fjällmora", "T1", R.WITHIN, 1),
+        ("Ugglebo gymnasium, Västerkvarn", "T2", R.WITHIN, 1),
+        ("Ugglebo gymnasium, Fjällmora", "T2", R.FALLBACK, 0),
+        ("Ugglebo gymnasium, Okändby", "T2", R.NO_KOMMUN, 0),
+        ("Quillberg, Fjällmora", "T3", R.WITHIN, 0),
+        ("Quillberg Fjällmora", "T3", R.WITHIN, 0),
+    ]
+    for answer, tier, status, sure in cases:
+        result = resolve(registers, answer)
+        assert result.tier == tier, answer
+        assert R.place_status(result, registers) == status, answer
+        assert R.unit_sure(result, registers) == sure, answer
+
+
+def test_unit_sure_needs_one_school(tmp_path):
+    """Two schools of one name in the place are not a sure unit."""
+    registers = make_registers(
+        tmp_path,
+        {
+            "gymnasieskola-2023.csv": [],
+            "gymnasieskola-2016.csv": [
+                ("Ugglebo gymnasium", "1", "Västerkvarn", "Enskild"),
+                ("Ugglebo gymnasium", "2", "Västerkvarn", "Enskild"),
+                ("Ugglebo gymnasium Tranbacka", "3", "Västerkvarn", "Enskild"),
+            ],
+        },
+    )
+    result = resolve(registers, "Ugglebo gymnasium, Västerkvarn")
+    assert result.tier == "T2"
+    assert R.unit_sure(result, registers) == 1
+    result = resolve(registers, "Ugglebo, Västerkvarn")
+    assert result.tier == "T3"
+    assert R.unit_sure(result, registers) == 0
+
+
+def tally(right=0, wrong=0, undecidable=0, unjudged=0):
+    """Return handcheck_counts-like tallies for T2 at the gymnasium."""
+    counts = {}
+    for kind, number in (
+        ("right", right),
+        ("wrong", wrong),
+        ("undecidable", undecidable),
+        ("unjudged", unjudged),
+        ("judged", right + wrong + undecidable),
+    ):
+        if number:
+            counts[("T2", "gymnasieskola", "all", kind)] = [number, number]
+    return counts
+
+
+def test_primary_tiers_rule_a():
+    """(wrong + undecidable) / judged <= 5 %, all judged, accepted."""
+    accepted = {("T2", "gymnasieskola")}
+    assert R.primary_tiers(accepted, tally(right=19, wrong=1)) == accepted
+    assert R.primary_tiers(accepted, tally(right=19, undecidable=2)) == set()
+    assert R.primary_tiers(accepted, tally(right=74, wrong=4)) == set()
+    assert R.primary_tiers(accepted, tally(right=20, unjudged=1)) == set()
+    assert R.primary_tiers(set(), tally(right=20)) == set()
+
+
+def test_handcheck_round_trip(tmp_path, monkeypatch):
+    """--write-handcheck keeps judgements; the column shows them."""
+    out = tmp_path / "hc"
+    out.mkdir()
+    monkeypatch.setattr(R, "MIN_JUDGED", 1)
+    registers = tmp_path / "reg"
+    registers.mkdir()
+    make_registers(
+        registers,
+        {
+            "gymnasieskola-2023.csv": [
+                ("Zorbagymnasiet", "1", "Fjällmora", "Kommunal"),
+                ("Quillbergs gymnasium NA", "2", "Fjällmora", "Enskild"),
+            ],
+            "grundskola-2020.csv": [
+                ("Lummerdalskolan", "4", "Västerkvarn", "Kommunal"),
+            ],
+        },
+    )
+    sheet, consent = write_inputs(tmp_path)
+    argv = [
+        "--sheet",
+        sheet,
+        "--consent",
+        consent,
+        "--registers",
+        str(registers),
+        "--out-dir",
+        str(out),
+        "--write-handcheck",
+    ]
+    R.main(argv)
+    with open(out / R.HANDCHECK_FILE, encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert {(r["stage"], r["tier"]) for r in rows} == {
+        ("lågstadiet", "T2"),
+        ("gymnasiet", "T3"),
+    }
+    for row in rows:
+        row["judgement"] = "right"
+    R.write_csv(str(out / R.HANDCHECK_FILE), R.HANDCHECK_COLUMNS, rows)
+    R.main(argv)
+    with open(out / R.HANDCHECK_FILE, encoding="utf-8") as f:
+        assert {r["judgement"] for r in csv.DictReader(f)} == {"right"}
+    with open(out / "schools-resolution.csv", encoding="utf-8") as f:
+        row = {r["login"]: r for r in csv.DictReader(f)}["b@kth.se"]
+    assert row["handcheck_gymnasiet"] == "right"
+    assert row["handcheck_lågstadiet"] == "right"
+    assert row["tier_gymnasiet"] == "T3"
+@
+
 \subsection{Deriving the school variables}
 
 The derive stage adds the school variables when the frozen sheet is in

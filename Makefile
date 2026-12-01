@@ -99,6 +99,11 @@ exam_patterns.py: exam-patterns.nw
 	${NOTANGLE.py}
 test_exam_patterns.py: exam-patterns.nw
 	${NOTANGLE}
+# The school resolver keeps its validated text: no formatting pass.
+resolve_schools.py: exam-patterns.nw
+	${NOTANGLE}
+test_resolve_schools.py: exam-patterns.nw
+	${NOTANGLE}
 # The .nw carries its own preamble: noweave must not add one (-n) and
 # must put its file name after that preamble (-delay).
 exam-patterns.pdf: NOWEAVEFLAGS=-n -delay
@@ -107,15 +112,17 @@ exam-patterns.pdf: exam-patterns.nw
 
 .PHONY: test-exam-patterns exam-patterns exam-patterns-offline
 test-exam-patterns: exam_patterns.py test_exam_patterns.py \
+		resolve_schools.py test_resolve_schools.py \
 		${VENV}/bin/python ${SIBLING}
 	VT_DEBUG=${VT_DEBUG} ${VENV}/bin/python -m pytest -q \
-		-p no:cacheprovider test_exam_patterns.py
+		-p no:cacheprovider test_exam_patterns.py test_resolve_schools.py
 # Needs canvaslms credentials; reads Canvas, never writes to it.
 exam-patterns: exam_patterns.py ${VENV}/bin/python ${SIBLING}
 	VT_DEBUG=${VT_DEBUG} ${VENV}/bin/python exam_patterns.py all
 # Reruns derive and analyse on the raw files already fetched; never
 # asks Canvas, so later activity and re-stamped grades stay out.
-exam-patterns-offline: exam_patterns.py ${VENV}/bin/python ${SIBLING}
+exam-patterns-offline: exam_patterns.py resolve_schools.py \
+		${VENV}/bin/python ${SIBLING}
 	VT_DEBUG=${VT_DEBUG} ${VENV}/bin/python exam_patterns.py derive
 	VT_DEBUG=${VT_DEBUG} ${VENV}/bin/python exam_patterns.py analyse
 
@@ -126,6 +133,7 @@ clean:
 	${RM} diagnostics.tex cohort-*.tex noweb_lexer.py
 	${RM} ${QUIZZES} analyze_diagnostics.py
 	${RM} exam_patterns.py test_exam_patterns.py exam-patterns.tex
+	${RM} resolve_schools.py test_resolve_schools.py
 
 INCLUDE_MAKEFILES?=./makefiles
 include ${INCLUDE_MAKEFILES}/noweb.mk

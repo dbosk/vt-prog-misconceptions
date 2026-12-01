@@ -38,6 +38,8 @@ diagnostics-results.csv
 # tangled from exam-patterns.nw, and its Python environment
 exam_patterns.py
 test_exam_patterns.py
+resolve_schools.py
+test_resolve_schools.py
 exam-patterns.tex
 exam-patterns.pdf
 .venv/
