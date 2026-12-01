@@ -99,10 +99,13 @@ exam_patterns.py: exam-patterns.nw
 	${NOTANGLE.py}
 test_exam_patterns.py: exam-patterns.nw
 	${NOTANGLE}
+# The .nw carries its own preamble: noweave must not add one (-n) and
+# must put its file name after that preamble (-delay).
+exam-patterns.pdf: NOWEAVEFLAGS=-n -delay
 exam-patterns.pdf: exam-patterns.nw
 	${NOWEAVE.pdf}
 
-.PHONY: test-exam-patterns exam-patterns
+.PHONY: test-exam-patterns exam-patterns exam-patterns-offline
 test-exam-patterns: exam_patterns.py test_exam_patterns.py \
 		${VENV}/bin/python ${SIBLING}
 	VT_DEBUG=${VT_DEBUG} ${VENV}/bin/python -m pytest -q \
@@ -110,6 +113,11 @@ test-exam-patterns: exam_patterns.py test_exam_patterns.py \
 # Needs canvaslms credentials; reads Canvas, never writes to it.
 exam-patterns: exam_patterns.py ${VENV}/bin/python ${SIBLING}
 	VT_DEBUG=${VT_DEBUG} ${VENV}/bin/python exam_patterns.py all
+# Reruns derive and analyse on the raw files already fetched; never
+# asks Canvas, so later activity and re-stamped grades stay out.
+exam-patterns-offline: exam_patterns.py ${VENV}/bin/python ${SIBLING}
+	VT_DEBUG=${VT_DEBUG} ${VENV}/bin/python exam_patterns.py derive
+	VT_DEBUG=${VT_DEBUG} ${VENV}/bin/python exam_patterns.py analyse
 
 .PHONY: clean
 clean:
