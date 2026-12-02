@@ -692,10 +692,16 @@ prints.
   A contrast is tested only with ten writers in each group, and its
   $q$-values print only as marks in both versions, since in a small
   family the exact ones would show a withheld test's $p$-value.
-  It is exploratory throughout, its tests form a third family of their
-  own, so no $q$-value of the other two moves, and every school type in
-  it is a register suggestion that the sibling study's coder has not
-  verified.
+  It is exploratory throughout, and its tests form a third family of
+  their own, so no $q$-value of the other two moves.
+  On 2 December 2026 the author decided to rerun it on the school
+  coding the human coder, the author, had verified, which the plan of
+  1 December had listed as not run; the verified coding became the
+  primary resolution and the tiered one a sensitivity resolution, in
+  a plan committed before the coding was joined with any outcome
+  (commit baf9ef0, \cref{sec:schools-verified}).
+  The coding itself was done after the tiered result had been seen,
+  but on a table of school names without students or outcomes.
 \end{description}
 
 \section{The program as a whole}
@@ -8536,19 +8542,34 @@ def check_registers(directory, checksums):
                          f" change, stopping")
 @
 
-Each stage's answer gets one of five categories, from the primary
-resolution: municipal, independent and other as the resolver types it,
-unresolved for an answer it does not resolve, and no answer for a
-blank one or for a student who is not in the sheet.
-Folding the students absent from the sheet into no answer keeps their
+Since 2 December 2026 the primary resolution is the coder's verified
+coding (\cref{sec:schools-verified}).
+It is read from [[schools/schools-coded.csv]] only after three checks,
+each of which stops the stage: the file is there, its SHA-256 digest
+is the one fixed below for the coding at the private repository's
+commit aec025d, and every stage with a type is marked verified.
+The digest pins the whole file, so a later change of a coding decision
+cannot enter the analysis without a new digest here, in a dated
+commit; a type outside the five the coding uses stops the stage too,
+since the categories below would not cover it.
+
+Each stage's answer gets one of five categories from the verified
+coding: municipal, independent, mixed, other, and none, which holds an
+answer without a type, a blank answer and a student who is not in the
+sheet.
+Folding the students absent from the sheet into none keeps their
 number, which is small among the writers, from showing as the
 difference between a stage's total and the number who wrote; their
 number among all consenting students is reported on its own.
-A stage keeps a pseudonymous school code only for a sure unit
-(\cref{sec:resolver}), which is all the count of single schools uses.
+Whether a stage was answered at all is kept on its own, for the
+shares of the stage table.
+A stage keeps a pseudonymous school code only for a verified row that
+names exactly one register school, which is all the count of single
+schools uses; the register's name is read into nothing but that code.
 The two register predictors are also computed under each sensitivity
-resolution, with the resolution's name appended, and so is whether
-each stage's answer is resolved, for the shares of the stage table.
+resolution, the tiered one of 1 December among them, with the
+resolution's name appended, and so is whether each stage's answer is
+resolved there.
 The stages get short ASCII names in the table's columns, and the
 categories, the codes and the programme stay text when the analyse
 stage reads the table back ([[TEXT_COLUMNS]]).
@@ -8559,14 +8580,16 @@ SCHOOL_SHEET = os.path.join("raw", "frozen",
 SCHOOL_SYNONYMS = os.path.join("schools", "synonyms.csv")
 SCHOOL_HANDCHECK = os.path.join("schools", "handcheck.csv")
 SCHOOL_RESOLUTION = os.path.join("schools", "schools-resolution.csv")
+SCHOOL_CODED = os.path.join("schools", "schools-coded.csv")
+CODED_DIGEST = ("6eca17dc5e07a36abc80f8750392f138"
+                "d53f2b1f7941f742c234fff9e8728274")
 STAGE_KEYS = {"lågstadiet": "low", "mellanstadiet": "middle",
               "högstadiet": "high", "gymnasiet": "gym"}
-SCHOOL_CATEGORIES = ["municipal", "independent", "other", "unresolved",
-                     "no answer"]
-CATEGORY_OF_TYPE = {"kommunal": "municipal", "enskild": "independent",
-                    "other": "other", "": "unresolved"}
-SENSITIVITY = {"t1": "T1 only", "t1t2": "T1 and T2",
-               "all": "every accepted tier"}
+SCHOOL_CATEGORIES = ["municipal", "independent", "mixed", "other", "none"]
+CATEGORY_OF_VERIFIED = {"kommunal": "municipal", "enskild": "independent",
+                        "mixed": "mixed", "other": "other", "": "none"}
+SENSITIVITY = {"tiered": "tiered (1 December)", "t1": "T1 only",
+               "t1t2": "T1 and T2", "all": "every accepted tier"}
 PROGRAMME_ITEM = "Gymnasieprogram"
 BASAR_ITEM = "Basår"
 TEXT_COLUMNS.update([f"school_{key}" for key in STAGE_KEYS.values()]
@@ -8651,6 +8674,64 @@ def register_predictors(types):
     return gym, (int("enskild" in grund) if grund else None)
 @
 
+The verified coding has a fifth type, mixed, for an answer naming
+schools of different types; the plan counts it as independent at the
+grundskola and as missing at the gymnasium.
+
+<<functions>>=
+def verified_predictors(types):
+    """Return (gym_independent, grund_independent) from the four
+    stages' verified types (kommunal, enskild, mixed, other or '')."""
+    gym = {"enskild": 1, "kommunal": 0}.get(types[-1])
+    grund = types[:3]
+    if "enskild" in grund or "mixed" in grund:
+        return gym, 1
+    return gym, (0 if "kommunal" in grund else None)
+
+
+def read_verified(path, digest):
+    """Return {login: [(type, school) per stage]} from the coder's
+    verified coding at `path`, stopping when it is missing, its digest
+    is not `digest`, a type is unknown or a typed stage is unverified.
+
+    `school` is (stage, register name, municipality) for a verified
+    stage naming exactly one register school, else None.
+    """
+    if not os.path.exists(path):
+        sys.exit(f"no {SCHOOL_CODED} in the data directory; stopping")
+    with open(path, "rb") as coded_file:
+        if hashlib.sha256(coded_file.read()).hexdigest() != digest:
+            sys.exit(f"{SCHOOL_CODED} differs from the verified coding"
+                     f" this analysis fixes; stopping")
+    coded, unverified = {}, 0
+    for row in read_rows(path):
+        stages = []
+        for stage in STAGE_KEYS:
+            kind = row[f"huvudman_{stage}"].strip()
+            if kind not in CATEGORY_OF_VERIFIED:
+                sys.exit(f"an unknown type in {SCHOOL_CODED}; stopping")
+            verified = row[f"verified_{stage}"].strip() == "yes"
+            unverified += bool(kind) and not verified
+            name = row[f"register_name_{stage}"].strip()
+            school = ((stage, name,
+                       row[f"register_municipality_{stage}"].strip())
+                      if verified and name and ";" not in name else None)
+            stages.append((kind, school))
+        coded[row["login"].strip().casefold()] = stages
+    if unverified:
+        sys.exit(f"{unverified} typed student-stages in {SCHOOL_CODED}"
+                 f" are not verified; stopping")
+    return coded
+
+
+def verified_codes(coded):
+    """Return {school: pseudonymous code} over the single schools."""
+    schools = sorted({school for stages in coded.values()
+                      for _, school in stages if school})
+    return {school: f"s{number:03d}"
+            for number, school in enumerate(schools, start=1)}
+@
+
 The programme and basår follow the rules of the plan; they read the
 sheet itself, not the register.
 
@@ -8687,43 +8768,45 @@ def basar_of(answer, answered_other):
 
 def add_school_variables(data, rows, registers_dir=None,
                          checksums=REGISTER_CHECKSUMS,
-                         expected=PRIMARY_TIERS):
+                         expected=PRIMARY_TIERS, digest=CODED_DIGEST):
     """Add the school variables to the derived `rows` if the frozen
     sheet is in `data`; return whether it was."""
     path = os.path.join(data, SCHOOL_SHEET)
     if not os.path.exists(path):
         return False
-    resolver, registers, resolutions, codes = school_resolutions(
+    coded = read_verified(os.path.join(data, SCHOOL_CODED), digest)
+    codes = verified_codes(coded)
+    _, _, resolutions, _ = school_resolutions(
         data, registers_dir, checksums, expected)
+    resolutions["tiered"] = resolutions.pop("primary")
     by_login = {name: {login.casefold(): results
                        for login, results in resolution.items()}
                 for name, resolution in resolutions.items()}
     sheet = {r["login"].strip().casefold(): r for r in read_rows(path)}
     for row in rows:
         key = row["login"].casefold()
-        results = by_login["primary"].get(key)
+        stages = coded.get(key)
+        results = by_login["tiered"].get(key)
         sheet_row = sheet.get(key)
-        row["school_sheet"] = 1 if results is not None else None
+        row["school_sheet"] = 1 if stages is not None else None
         for index, short in enumerate(STAGE_KEYS.values()):
-            result = results[index] if results else None
-            answered = result is not None and result.answered
-            row[f"school_{short}"] = (CATEGORY_OF_TYPE[result.type]
-                                      if answered else "no answer")
-            sure = answered and resolver.unit_sure(result, registers)
-            row[f"unit_{short}"] = (codes.get(resolver.school_of(result))
-                                    if sure else None)
-        for name, label in [("primary", "")] + [
-                (name, f"_{name}") for name in SENSITIVITY]:
+            kind, school = stages[index] if stages else ("", None)
+            row[f"school_{short}"] = CATEGORY_OF_VERIFIED[kind]
+            row[f"unit_{short}"] = codes[school] if school else None
+            row[f"answered_{short}"] = int(bool(
+                results and results[index].answered))
+        row["gym_independent"], row["grund_independent"] = (
+            verified_predictors([kind for kind, _ in stages]) if stages
+            else (None, None))
+        for name in SENSITIVITY:
             found = by_login[name].get(key)
             gym, grund = (register_predictors([r.type for r in found])
                           if found else (None, None))
-            row[f"gym_independent{label}"] = gym
-            row[f"grund_independent{label}"] = grund
-            if label:
-                for index, short in enumerate(STAGE_KEYS.values()):
-                    row[f"resolved_{short}{label}"] = int(bool(
-                        found and found[index].answered
-                        and found[index].type))
+            row[f"gym_independent_{name}"] = gym
+            row[f"grund_independent_{name}"] = grund
+            for index, short in enumerate(STAGE_KEYS.values()):
+                row[f"resolved_{short}_{name}"] = int(bool(
+                    found and found[index].answered and found[index].type))
         programme = programme_of((sheet_row or {}).get(PROGRAMME_ITEM))
         row["programme"] = programme
         row["teknik_programme"] = {"teknik": 1, "naturvetenskap": 0}.get(
@@ -8739,12 +8822,14 @@ def add_school_variables(data, rows, registers_dir=None,
 
 The programme and basår rules are checked on the spellings they are
 meant to cover.
-The derivation is checked on an invented register, sheet and consent
-list: a blank answer and a student absent from the sheet are no
-answer, a strictly resolved answer has its type and a sure school
-code, an answer the register does not have is unresolved; the
-sensitivity predictors are there; and a missing synonym table or
-hand-check stops the stage.
+The derivation is checked on an invented register, sheet, consent
+list and verified coding: a blank answer and a student absent from the
+sheet are none, a verified type is the stage's category, a stage
+naming one school has a code of its own and one naming several has
+none, mixed counts as independent at the grundskola; the tiered and
+the other sensitivity predictors are there, from the register; and a
+missing private file, a coding whose digest differs, an unverified
+typed stage or an unknown type stops the stage.
 
 <<test helpers>>=
 INVENTED_GRUNDSKOLA = (
@@ -8807,7 +8892,37 @@ def school_data(tmp_path, private=True):
     (tmp_path / "schools" / "handcheck.csv").write_text(
       "stage,answer,tier,judgement\n", encoding="utf-8")
     validate(tmp_path, registers)
+    write_coded(tmp_path, {"stu001": [
+      ("kommunal", "Ekbacksskolan", "yes"),
+      ("enskild", "Snipsnapskolan", "yes"),
+      ("mixed", "Ekbacksskolan ; Snipsnapskolan", "yes"),
+      ("enskild", "Aspgymnasiet", "yes")],
+      "stu002": [("", "", "")] * 4})
   return registers
+
+
+def write_coded(tmp_path, stages):
+  """Write an invented verified coding, the columns of the coder's
+  program, from {login: [(type, register name, verified) per stage]}."""
+  fields, rows = ["login"], []
+  for stage in STAGE_KEYS:
+    fields += [f"{column}_{stage}" for column in (
+      "register_name", "register_municipality", "register_units",
+      "huvudman", "how", "verified")]
+  for login, coded in stages.items():
+    row = dict.fromkeys(fields, "") | {"login": login}
+    for stage, (kind, name, verified) in zip(STAGE_KEYS, coded):
+      row |= {f"huvudman_{stage}": kind, f"register_name_{stage}": name,
+              f"register_municipality_{stage}": "Tuttelby" if name else "",
+              f"verified_{stage}": verified}
+    rows.append(row)
+  write_rows(tmp_path / "schools" / "schools-coded.csv", rows, fields)
+
+
+def coded_digest(tmp_path):
+  """Return the digest of the invented verified coding."""
+  return hashlib.sha256(
+    (tmp_path / "schools" / "schools-coded.csv").read_bytes()).hexdigest()
 
 
 def validate(tmp_path, registers):
@@ -8838,11 +8953,13 @@ def test_programme_and_basar_rules():
 
 def invented_school_variables(tmp_path, rows, registers,
                               expected=frozenset()):
-  """Add the school variables from the invented register, checked
-  against its own checksums and the primary tiers `expected` (none,
-  since the invented sheet is too small for the formal check)."""
+  """Add the school variables from the invented register and coding,
+  checked against their own checksum and digest and the primary tiers
+  `expected` (none, since the invented sheet is too small for the
+  formal check)."""
   return add_school_variables(tmp_path, rows, registers,
-                              registers + ".sha256", expected)
+                              registers + ".sha256", expected,
+                              coded_digest(tmp_path))
 
 
 def test_school_variables_from_the_resolver(tmp_path):
@@ -8852,18 +8969,51 @@ def test_school_variables_from_the_resolver(tmp_path):
   first, blank, absent = rows
   assert (first["school_low"], first["school_middle"],
           first["school_high"], first["school_gym"]) == (
-    "municipal", "independent", "unresolved", "independent")
+    "municipal", "independent", "mixed", "independent")
   assert first["gym_independent"] == 1 and first["grund_independent"] == 1
+  assert first["gym_independent_tiered"] == 1
   assert first["gym_independent_t1"] == 1
-  assert first["unit_low"] and first["unit_high"] is None
+  assert first["resolved_high_tiered"] == 0
+  assert first["unit_low"] and first["unit_low"] != first["unit_middle"]
+  assert first["unit_high"] is None
+  assert first["answered_high"] == 1 and blank["answered_high"] == 0
   assert first["teknik_programme"] == 1 and first["basar"] == 0
-  assert blank["school_gym"] == "no answer"
+  assert blank["school_gym"] == "none"
   assert blank["gym_independent"] is None and blank["basar"] is None
   assert absent["school_sheet"] is None
-  assert absent["school_gym"] == "no answer"
+  assert absent["school_gym"] == "none"
 
 
-def test_the_primary_resolution_uses_the_hand_checked_tiers(
+def test_verified_predictors():
+  assert verified_predictors(["kommunal", "mixed", "", "mixed"]) == (
+    None, 1)
+  assert verified_predictors(["kommunal", "", "other", "kommunal"]) == (
+    0, 0)
+  assert verified_predictors(["", "other", "", "enskild"]) == (1, None)
+
+
+def test_the_verified_coding_is_guarded(tmp_path):
+  registers = school_data(tmp_path)
+  rows = [{"login": "stu001"}]
+  listed = registers + ".sha256"
+  with pytest.raises(SystemExit, match="differs from the verified"):
+    add_school_variables(tmp_path, rows, registers, listed, frozenset(),
+                         "0" * 64)
+  write_coded(tmp_path, {"stu001": [("kommunal", "Ekbacksskolan", "")]
+                         + [("", "", "")] * 3})
+  with pytest.raises(SystemExit, match="1 typed student-stages"):
+    invented_school_variables(tmp_path, rows, registers)
+  write_coded(tmp_path, {"stu001": [("kommunal/enskild", "", "yes")]
+                         + [("", "", "")] * 3})
+  with pytest.raises(SystemExit, match="unknown type"):
+    invented_school_variables(tmp_path, rows, registers)
+  (tmp_path / "schools" / "schools-coded.csv").unlink()
+  with pytest.raises(SystemExit, match="schools-coded.csv"):
+    add_school_variables(tmp_path, rows, registers, listed, frozenset(),
+                         "0" * 64)
+
+
+def test_the_tiered_resolution_uses_the_hand_checked_tiers(
     tmp_path, monkeypatch):
   import resolve_schools
   monkeypatch.setattr(resolve_schools, "MIN_JUDGED", 1)
@@ -8880,11 +9030,11 @@ def test_the_primary_resolution_uses_the_hand_checked_tiers(
   invented_school_variables(tmp_path, derived, registers,
                             {("T3", "grundskola")})
   second = derived[1]
-  assert second["school_low"] == "independent"
-  assert second["grund_independent"] == 1
+  assert second["grund_independent_tiered"] == 1
+  assert second["resolved_low_tiered"] == 1
   assert second["grund_independent_t1"] is None
   assert second["resolved_low_t1"] == 0 and second["resolved_low_all"] == 1
-  assert second["unit_low"] is None
+  assert second["school_low"] == "none"
 
 
 def test_a_missing_private_school_file_stops_derive(tmp_path):
@@ -8998,7 +9148,24 @@ sizes alone.
 The sixth gives the sensitivity resolutions' verdicts, coarse, and
 the missingness check follows in the summary and in its own table;
 the number of schools with five writers or more, per stage, counted
-on sure units, closes the summary.
+on the verified answers naming one school, closes the summary.
+
+The gymnasium row of the stage table has two more sums printed
+elsewhere: the gymnasium contrast's $n$ is its municipal and
+independent cells together, and the missing-data table's count of
+writers without the predictor is its mixed, other and none cells
+together.
+A hidden cell alone in such a sum follows from it by subtraction,
+whether it is small or a complementary one (and a complementary one
+given away gives the small one beside it away through the row's
+total), so where a sum holds exactly one hidden cell, the smallest
+visible cell of that sum is hidden as well, until every such sum holds
+none or at least two; if a sum has no visible cell left, the stage
+stops.
+The grundskola rows have no such sum, since their contrast combines
+three stages.
+Mixed is not merged into independent in print instead, for the reason
+\cref{sec:schools-verified} gives.
 
 <<constants>>=
 SCHOOL_PREDICTORS = [("gym_independent", "school", 0),
@@ -9013,11 +9180,25 @@ SCHOOL_MISSING_CHECKS = [("In the school sheet", "school_sheet"),
                          ("Teknik or naturvetenskap", "teknik_programme"),
                          ("Basår defined", "basar")]
 PROGRAMME_CATEGORIES = ["teknik", "naturvetenskap", "other"]
+GYM_SUMS = [(0, 1), (2, 3, 4)]
 <<functions>>=
-def suppressed_counts(counts):
-    """Return a line of counts and its total as printed."""
+def suppressed_counts(counts, sums=()):
+    """Return a line of counts and its total as printed; `sums` are
+    tuples of columns whose sum other tables print."""
     hidden, totals = suppression_mask([counts], column_totals=False)
-    cells = [cell_text(n, hidden[0][j]) for j, n in enumerate(counts)]
+    hidden = hidden[0]
+    changed = True
+    while changed:
+        changed = False
+        for columns in sums:
+            if sum(hidden[j] for j in columns) == 1:
+                visible = [(counts[j], j) for j in columns
+                           if not hidden[j] and counts[j] > 0]
+                if not visible:
+                    sys.exit("a hidden count of the stage table follows"
+                             " from a sum printed elsewhere; stopping")
+                hidden[min(visible)[1]] = changed = True
+    cells = [cell_text(n, hidden[j]) for j, n in enumerate(counts)]
     total = "---" if ("row", 0) in totals else str(sum(counts))
     return cells, total
 
@@ -9039,10 +9220,9 @@ def resolved_shares(wrote):
     for name in ["primary"] + list(SENSITIVITY):
         shares[name] = {}
         for stage, key in STAGE_KEYS.items():
-            answered = int((wrote[f"school_{key}"] != "no answer").sum())
+            answered = int(wrote[f"answered_{key}"].sum())
             if name == "primary":
-                resolved = int(wrote[f"school_{key}"].isin(
-                    ["municipal", "independent", "other"]).sum())
+                resolved = int((wrote[f"school_{key}"] != "none").sum())
             else:
                 resolved = int(wrote[f"resolved_{key}_{name}"].sum())
             shares[name][stage] = (resolved, answered)
@@ -9145,7 +9325,8 @@ def school_counts(wrote):
     for stage, key in STAGE_KEYS.items():
         counts = [int((wrote[f"school_{key}"] == c).sum())
                   for c in SCHOOL_CATEGORIES]
-        cells, total = suppressed_counts(counts)
+        cells, total = suppressed_counts(
+            counts, GYM_SUMS if key == "gym" else ())
         stage_rows.append([stage] + cells + [total])
     programme = wrote["programme"].fillna("")
     groups = {
@@ -9170,7 +9351,7 @@ def school_counts(wrote):
 def single_schools(wrote):
     """Return {stage: (schools with five writers or more, of those how
     many have five or more passing and failing in both versions)},
-    counted on the sure units."""
+    counted on the verified answers naming one school."""
     result = {}
     for stage, key in STAGE_KEYS.items():
         units = wrote[f"unit_{key}"].dropna()
@@ -9217,22 +9398,24 @@ def schools_table(df, out):
     pinned = shares_pin(shares)
     write_table(
         path,
-        f"Added on 1 December 2026: the school of each stage named by"
-        f" the {len(wrote)} consenting students who wrote, by the"
-        f" huvudman type the tiered resolution of \\cref{{sec:resolver}}"
-        f" suggests from Skolverket's register, not yet verified by the"
-        f" sibling study's coder (primary resolution).  Other: abroad,"
-        f" adult education, region or state.  No answer: a blank answer,"
-        f" or a student not in the coding sheet ({count_text(absent)} of"
-        f" all {len(df)} consenting students).  $<5$: one to four"
+        f"Added on 1 December 2026, on the coder's verified coding since"
+        f" 2 December (\\cref{{sec:schools-verified}}): the school of"
+        f" each stage named by the {len(wrote)} consenting students who"
+        f" wrote, by the huvudman type the coder verified (primary"
+        f" resolution).  Mixed: an answer naming schools of different"
+        f" types.  Other: abroad, adult education, region or state."
+        f"  None: an"
+        f" answer without a type, a blank answer, or a student not in"
+        f" the coding sheet ({count_text(absent)} of all {len(df)}"
+        f" consenting students).  $<5$: one to four"
         f" students; ---: withheld so that a smaller count cannot be"
         f" worked out from the total."
         + (" The shares resolved under the sensitivity resolutions are"
            " left out, since beside these counts they would give a"
            " difference of one to four students away." if pinned else ""),
         "tab:patterns-schools-stages",
-        ["Stage", "Municipal", "Independent", "Other", "Unresolved",
-         "No answer", "Wrote"],
+        ["Stage", "Municipal", "Independent", "Mixed", "Other", "None",
+         "Wrote"],
         stage_rows,
     )
     if not pinned:
@@ -9333,46 +9516,59 @@ def schools_table(df, out):
 
 The summary repeats the tables in plain text, with the same lines for
 the associations as the bivariate section above, and ends with the
-limits of \cref{sec:schools-revised}, so that a reader of the results
-alone does not take an association for an effect of the school type,
-nor the missing-data rows for a sign that the unresolved students are
-like the resolved ones.
+limits of \cref{sec:schools-revised,sec:schools-verified}, so that a
+reader of the results alone does not take an association for an
+effect of the school type, nor the missing-data rows for a sign that
+the students without a type are like those with one, nor the coder's
+verification for more than it covers.
 
 <<constants>>=
 SCHOOL_LIMITS = [
-    "Limits (see the section on the revised resolution):",
+    "Limits (see the sections on the revised resolution and on the"
+    " coder's verification):",
+    "- Exploratory, and added after the results of the first two"
+    " families were known; the coder verified the school coding after"
+    " the tiered result of 1 December had been seen, on a table of"
+    " school names that holds no student and no outcome.",
+    "- The verification covers which register school, and so which"
+    " principal type, each answer names, as the coder read the answer;"
+    " it does not cover whether a student named the school actually"
+    " attended, or a school a student left out, and an answer naming"
+    " schools of different types is mixed rather than resolved.  A"
+    " later change of a coding decision is a new, dated rerun.",
     "- A sensitivity verdict 'not established on the smaller resolution'"
     " means the association was not established there, on fewer"
     " students, with the sign given; it is not a failure to replicate.",
     "- The missing-data rows have little power: they do not show that"
-    " the unresolved students are like the resolved ones.",
+    " the students without a type are like those with one.",
     "- Possible confounders, none adjusted for and no direction claimed:"
     " the programme, prior programming, basår, the route and age into the"
     " course, region and municipality, the school characteristics the"
     " principal type stands in for without measuring them, consent and"
     " coverage by the coding sheet.",
-    "- The pseudonymous school codes are approximate (the sibling key"
-    " does not merge units of one school that differ only by a grade"
-    " span, and merges two differently typed schools with the same stem"
-    " in one known case), so the count of students per school is"
-    " approximate; types and tiers are not affected, and no school's"
-    " outcome is printed.",
+    "- Single schools are the verified answers naming one register"
+    " school; no school's outcome is printed.  The sibling key's"
+    " pseudonymous codes, approximate (it does not merge units of one"
+    " school that differ only by a grade span, and merges two"
+    " differently typed schools with the same stem in one known case),"
+    " now concern the sensitivity resolutions only.",
     "- Not run, for the author to decide (suggested by the reviewer after"
     " the results): a model adjusted for such characteristics, the"
-    " estimate within programmes, bounds for the unresolved students, a"
-    " rerun after the coder's verification, the contrasts without"
-    " 'other'.",
+    " estimate within programmes, bounds for the students without a"
+    " type, the contrasts without 'other'.  The rerun after the coder's"
+    " verification, also suggested then, is this one.",
 ]
 <<functions>>=
 def school_summary(stage_rows, item_rows, results, sizes, verdicts,
                    missing, singles, absent, pinned):
     """Return the summary section of the school background."""
-    lines = ["", "## Addition: school background (2026-12-01)", "",
-             "Tiered register suggestions (primary resolution), not yet"
-             " verified by the coder.  Consenting students not in the"
-             f" coding sheet: {count_text(absent, False)}.", "",
-             "Writers per stage (municipal, independent, other,"
-             " unresolved, no answer; wrote):"]
+    lines = ["", "## Addition: school background (2026-12-01; rerun on"
+             " the verified coding 2026-12-02)", "",
+             "The coder's verified coding (primary resolution).  Consenting"
+             " students not in the coding sheet:"
+             f" {count_text(absent, False)}.", "",
+             "Writers per stage (municipal, independent, mixed, other,"
+             " none; wrote):"]
     lines += [f"- {row[0]}: " + ", ".join(plain(c) for c in row[1:])
               for row in stage_rows]
     if pinned:
@@ -9404,9 +9600,9 @@ def school_summary(stage_rows, item_rows, results, sizes, verdicts,
         lines.append(f"- {label}, {VERSIONS[suffix]}: {plain(with_)}"
                      f" with, {plain(without)} without, difference"
                      f" {effect}, p {p}")
-    lines += ["", "Schools with five writers or more, on sure units (of"
-              " those, with five or more passing and failing in both"
-              " versions):"]
+    lines += ["", "Schools with five writers or more, on the verified"
+              " answers naming one school (of those, with five or more"
+              " passing and failing in both versions):"]
     lines += [f"- {stage}: {n} ({open_})"
               for stage, (n, open_) in singles.items()]
     lines += ["", *SCHOOL_LIMITS]
@@ -9438,6 +9634,13 @@ a smaller resolution that misses an association the primary holds is
 not a failure; one that holds says so with the primary's sign; and a
 primary withheld for a small cell gives no sign and no
 \enquote{not established}, which would tell that it holds.
+The share resolved counts every verified type, mixed and other
+included, among those who answered, a blank answer aside.
+The gymnasium row's extra sums are checked on invented counts too:
+where the row's own suppression already leaves two hidden cells in
+each sum, nothing more is hidden; where its complementary cell falls
+on the independent cell, the municipal cell and a second cell of the
+other sum are hidden as well, which the row alone would not do.
 
 <<test functions>>=
 def test_sensitivity_text_wording():
@@ -9445,11 +9648,11 @@ def test_sensitivity_text_wording():
     return {"n": n, "withheld": withheld,
             "pass": (0.2, low, high, 0.01), "total": (0.2, low, high, 0.01)}
   primary = (result(130, 0.05, 0.4), result(130, 0.05, 0.4))
-  smaller = result(66, -0.1, 0.5)
+  smaller = result(67, -0.1, 0.5)
   assert sensitivity_text(smaller, smaller, primary, "pass") == (
     "not established on the smaller resolution (about 50 per cent of the"
     " primary's students; same sign)")
-  holding = result(66, 0.1, 0.5)
+  holding = result(67, 0.1, 0.5)
   assert sensitivity_text(holding, holding, primary, "pass") == (
     "same sign as the primary; holds in both")
   hidden = (result(130, 0.05, 0.4, withheld=True),) * 2
@@ -9457,6 +9660,29 @@ def test_sensitivity_text_wording():
     "does not hold in both")
   assert sensitivity_text(smaller, smaller, None, "pass") == (
     "does not hold in both")
+
+
+def test_the_primary_share_counts_every_verified_type():
+  categories = ["municipal", "independent", "mixed", "other", "none",
+                "none"]
+  wrote = pd.DataFrame({"login": [f"stu{i:03d}" for i in range(6)]})
+  for key in STAGE_KEYS.values():
+    wrote[f"school_{key}"] = categories
+    wrote[f"answered_{key}"] = [1, 1, 1, 1, 1, 0]
+    for name in SENSITIVITY:
+      wrote[f"resolved_{key}_{name}"] = [1, 1, 0, 0, 0, 0]
+  shares = resolved_shares(wrote)
+  assert shares["primary"]["gymnasiet"] == (4, 5)
+  assert shares["tiered"]["gymnasiet"] == (2, 5)
+
+
+def test_a_gymnasium_sum_hides_a_lone_cell():
+  cells, total = suppressed_counts([38, 31, 2, 11, 16], GYM_SUMS)
+  assert cells == ["38", "31", "$<5$", "---", "16"] and total == "98"
+  cells, _ = suppressed_counts([38, 11, 2, 31, 16], GYM_SUMS)
+  assert cells == ["---", "---", "$<5$", "31", "---"]
+  cells, _ = suppressed_counts([38, 11, 2, 31, 16])
+  assert cells == ["38", "---", "$<5$", "31", "16"]
 
 
 def test_shares_pin_a_small_difference():
@@ -9489,8 +9715,10 @@ def test_schools_table_end_to_end(tmp_path, monkeypatch):
   df["total_right_q20"] = df["total_right"]
   for key in STAGE_KEYS.values():
     df[f"school_{key}"] = rng.choice(
-      ["municipal"] * 6 + ["independent"] * 3 + ["unresolved"] * 2
-      + ["other", "no answer"], n)
+      ["municipal"] * 6 + ["independent"] * 3 + ["mixed", "other"]
+      + ["none"] * 2, n)
+    df[f"answered_{key}"] = (df[f"school_{key}"] != "none").astype(float)
+    df.loc[::7, f"answered_{key}"] = 1.0
     df[f"unit_{key}"] = [f"u{i % 4}" if c in ("municipal", "independent")
                          else None
                          for i, c in enumerate(df[f"school_{key}"])]
