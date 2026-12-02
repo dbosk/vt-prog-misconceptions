@@ -11094,6 +11094,33 @@ pass figures has nothing to protect, every writer having a value.
 of its own, and a subsection of the online section of [[results.md]];
 every other output stays as it is.
 
+\paragraph{A guard for nested predictors as graded (added 2 December
+2026, before any follow-up was computed)}
+The rules across versions cover the version with question~20
+credited; nested predictors leak in the version as graded too.
+Each two-valued online predictor prints its group sizes and its pass
+side as graded exactly, and those fix its two-by-two table; where one
+predictor's \enquote{seen} group contains another's, as
+[[online_late_no24]]'s lies in [[online_late]]'s, or
+[[online_lecture]]'s and [[online_ovning]]'s in [[online_ever]]'s, or
+[[online_late]]'s in [[online_ever]]'s, the difference of the two
+tables is the table of the writers in the larger group but not in the
+smaller, a group that no table prints and that may be small.
+So, for every pair of printed two-valued online predictors, planned or
+follow-up, where among the writers one's seen group contains the
+other's, the program takes the difference group; if its size, its
+passers or its failers, in either outcome version, is one to four,
+the pass side of the later-listed predictor is withheld in both
+versions (only its coarse verdict prints), and its group sizes print
+as blocks of five if the difference group's size is one to four.
+A pair whose seen groups are equal is printed as identical instead.
+The correlations with the number right are not affected.
+The check is computed on the data, before anything prints, and the
+text states which pairs it found nested and what it withheld, without
+the small counts; it covers the planned predictors too, so that the
+reviewer's check by hand of [[online_late]] within [[online_ever]]
+becomes the program's.
+
 \subsection{Deriving the online variables}
 
 The derive stage reads the per-student file of the private repository
