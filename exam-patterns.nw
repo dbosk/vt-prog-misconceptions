@@ -6268,18 +6268,25 @@ pass side, where fewer than two numbers would remain
 (\cref{sec:schools}).
 On the real outputs, with the pass side against question~20 credited
 already withheld for every school contrast, the check leaves the
-gymnasium and the grundskola contrasts' figures as graded in print,
-with at least two numbers remaining, and withholds the basår
-contrast's interval against passing as graded, which would have left
-a single number; its risk difference and its coarse verdict stay.
+grundskola contrast's figures as graded in print, with at least two
+numbers remaining, and withholds the interval against passing as
+graded of the gymnasium contrast (under the threshold of a third) and
+of the basår contrast, each of which would have left a single number;
+their risk differences and coarse verdicts stay.
 The withholding preferred to it, a third row of missing writers in the
 small-cell gate, would withhold the whole pass side wherever few lack
 the predictor.
 
-The result is read thus.
-The gymnasium contrast against passing is a tendency, with an interval
-that just excludes zero in both versions; exploratory, not robust to
-multiplicity, and not established.
+The result is read thus, after the post hoc follow-ups
+(\cref{sec:schools-followup}), which were chosen after the results
+were known and stand outside every family.
+The gymnasium contrast's association with passing is not established:
+its exact interval reaches zero (influence 0), so the verdict
+\enquote{holds in both} rests on the bootstrap method.
+Adjusted post hoc for the programme and prior programming, the
+association persists: the odds ratio for passing and the coefficient
+for the number right, about 1.3 questions fewer, have intervals that
+exclude no effect in both versions where they are printed.
 Its estimate is smaller and less certain on the complete, verified
 coding than on the tiered one; the tiered resolution covers largely
 the same students and was seen before the coding was done, so its
@@ -9551,6 +9558,11 @@ resamples depend on.
   pairs alone; if still fewer than two remain, the whole pass side of
   that version is withheld and only the coarse verdict prints.
 \end{enumerate}
+The threshold [[PIN_SHARE]] is a third, the analysis lead's default of
+2 December 2026, pending the author, who can change it in one line:
+the review measured the gymnasium contrast's two remaining pairs at
+shares in a ratio of about 6.6, which a tenth of the largest share
+accepts and a third does not, and a pair that rare is no protection.
 The orders are drawn with fixed seeds, so the check gives the same
 answer on every run; four hundred orders were found to give the same
 remaining pairs as twice as many on the real outputs.
@@ -9569,7 +9581,7 @@ there is nothing to hide.
 
 <<constants>>=
 PIN_ORDERS = 400
-PIN_SHARE = 0.1
+PIN_SHARE = 1 / 3
 <<functions>>=
 def feasible_pairs(n1, n0, missing, passed, effect, below, p_shown=None):
     """Return the (a, c) passers in the two groups that the printed
@@ -9932,10 +9944,7 @@ SCHOOL_LIMITS = [
     " differently typed schools with the same stem in one known case),"
     " now concern the sensitivity resolutions only.",
     "- Not run, for the author to decide (suggested by the reviewer after"
-    " the verified rerun): an exact or permutation interval for the pass"
-    " difference; influence, that is how many students' outcomes would"
-    " move the interval across zero; adjustment for the programme and"
-    " prior programming; the rows the analysis lead applied a rule to,"
+    " the verified rerun): the rows the analysis lead applied a rule to,"
     " those whose type the coder states, and those marked likely or"
     " guess, left out or coded the other way; bounds for the writers"
     " without a gymnasium type; mixed counted as municipal at the"
@@ -10032,7 +10041,8 @@ the writers without the predictor, and the mark that is printed
 instead leaves several, so its figures print in full.
 The bound by the number of writers without the predictor cuts the
 feasible pairs; a pair that matches the interval only in a rare order
-is set aside; a contrast whose interval would leave a single number
+is set aside, also one six or seven times rarer than the best, as at
+the gymnasium; a contrast whose interval would leave a single number
 prints its risk difference with the interval withheld and a coarse
 verdict; and one whose risk difference alone leaves a single number,
 as a perfect separation does, has its whole pass side withheld.
@@ -10127,6 +10137,7 @@ def test_a_rare_interval_match_is_no_protection():
   assert remaining_pairs({(1, 2): 0.5, (3, 4): 0.02, (5, 6): 0.0}) == [
     (1, 2)]
   assert remaining_pairs({}) == []
+  assert remaining_pairs({(1, 2): 0.6, (3, 4): 0.09}) == [(1, 2)]
 
 
 def test_the_bound_on_the_missing_writers_cuts_the_pairs():
@@ -10327,7 +10338,10 @@ def test_schools_table_end_to_end(tmp_path, monkeypatch):
   models = (tmp_path / "schools-followup-models.tex").read_text()
   for line in models.split("\\midrule")[1].splitlines():
     if "&" in line:
-      assert "--" in line.split("&")[1]
+      cells = [c.strip() for c in line.rstrip(" \\").split("&")]
+      assert "--" in cells[1]
+      assert cells[2] == "withheld" or re.match(
+        r"\d+\.\d \[\d+\.\d, \d+\.\d\] ", cells[2])
   assert "### Post hoc follow-ups of the gymnasium contrast" in text
 @
 
@@ -10420,10 +10434,20 @@ prints.
 That is a judgement, not a proof: an odds ratio of a two-valued term
 with its interval and $n$ may constrain the table more than it seems
 when the other terms are nearly balanced across it.
+(The review tested it after the follow-ups were computed: keeping the
+real covariates and moving the pass outcomes to the other remaining
+table, none of 2000 refits reproduced the odds ratio and its interval
+at two decimals, while 43\,\% did at one; so the odds ratio and its
+interval print to one decimal, \cref{sec:schools}.)
 Whether the contrast's bootstrap interval is printed at all is still
 the author's choice: the guard keeps a candidate whose share is at
 least a tenth of the largest, the reviewer would ask for a third, and
 under a third the interval would be withheld.
+(After the follow-ups were computed, the analysis lead set the
+threshold to a third as the default pending the author,
+\cref{sec:schools}; the gymnasium contrast's bootstrap interval is
+then withheld as graded, and the exact interval, the same for both
+remaining pairs, prints in its place.)
 The threshold is one named constant ([[PIN_SHARE]]), so the choice is
 a change of one line; the follow-ups print what the guard allows
 under the threshold in force.
@@ -10586,6 +10610,18 @@ def followup_models(df, suffix):
 
 The tables print the figures per version, each with its label as post
 hoc; a withheld figure is said to be withheld.
+The adjusted odds ratio and its interval print to one decimal: at two,
+they would separate the remaining tables of the contrast for a reader
+who can bound the covariates by gymnasium type, as the review showed
+by refitting with the real covariates and the outcomes moved to the
+other table (none of 2000 refits reproduced them at two decimals, 43
+per cent at one).
+The linear coefficient keeps two decimals: it depends on the number
+right, not on the pass cells.
+The summary's reading of the follow-ups says whether the association
+with passing is established, from the exact interval and the
+influence, and whether it persists when adjusted, from the models'
+intervals; it restates no figure that is not printed.
 A withheld figure is computed all the same and was given to the
 author outside the outputs, at the author's request; it is written to
 no file, since printed beside the others it would give a count under
@@ -10598,12 +10634,49 @@ number of writers with a gymnasium type but no programme or no
 answer on prior programming away, which can be one to four.
 
 <<functions>>=
+def followup_reading(results, shown):
+    """Return the summary's reading of the follow-ups: whether the
+    association with passing is established, and whether it persists
+    when adjusted; `shown` holds per version the printed figures, the
+    model fit and the printed odds ratio."""
+    name = "gym_independent"
+    graded, credited = results[""].get(name), results["_q20"].get(name)
+    lines = ["", "Reading (post hoc, chosen after the results were known,"
+             " outside every family):"]
+    figures = shown[""][0]
+    if (graded is not None and figures["influence"] == "0"
+            and holds(graded["pass"], credited["pass"]).startswith("both")):
+        lines.append("- The association with passing is not established:"
+                     " its exact interval reaches zero (influence 0), so"
+                     " the verdict 'holds in both' rests on the bootstrap"
+                     " method.")
+    persists = []
+    for suffix, (_, fit, odds) in shown.items():
+        ends = [fit["ols"].conf_int().loc[name]]
+        if fit["logit"] is not None and name not in fit["withheld"]:
+            ends.append(fit["logit"].conf_int().loc[name])
+        if all(low > 0 or high < 0 for low, high in ends):
+            persists.append(suffix)
+    if len(persists) == len(shown):
+        coefficient = shown[""][1]["ols"].params[name]
+        odds = plain(shown[""][2]).rsplit(" ", 1)[0]
+        lines.append(f"- Adjusted for the programme and prior programming,"
+                     f" the association persists: an odds ratio of {odds}"
+                     f" for passing as graded, and about"
+                     f" {abs(coefficient):.1f}"
+                     f" {'fewer' if coefficient < 0 else 'more'} questions"
+                     f" right, with intervals excluding no effect in both"
+                     f" versions where printed.")
+    return lines if len(lines) > 2 else []
+
+
 def followup_tables(df, results, out):
     """Write the three follow-up tables and return the summary lines."""
     name = "gym_independent"
     rows = {"interval": [], "influence": [], "models": []}
     lines = ["", "### Post hoc follow-ups of the gymnasium contrast"
              " (2026-12-02; outside every family)", ""]
+    shown = {}
     for suffix, label in VERSIONS.items():
         result = results[suffix].get(name)
         figures = {"interval": None, "influence": None}
@@ -10625,8 +10698,8 @@ def followup_tables(df, results, out):
             odds = "withheld" if logit is not None else tex_escape(fit["note"])
         else:
             low, high = np.exp(logit.conf_int().loc[name])
-            odds = (f"{number(math.exp(logit.params[name]))}"
-                    f" [{number(low)}, {number(high)}]"
+            odds = (f"{number(math.exp(logit.params[name]), 1)}"
+                    f" [{number(low, 1)}, {number(high, 1)}]"
                     f" {q_mark(logit.pvalues[name])}")
         low, high = ols.conf_int().loc[name]
         linear = (f"{number(ols.params[name])} [{number(low)}, {number(high)}]"
@@ -10639,6 +10712,8 @@ def followup_tables(df, results, out):
                   f" {figures['influence'] or 'withheld'}; adjusted odds ratio"
                   f" {plain(odds)}; adjusted coefficient {plain(linear)};"
                   f" events per term at least ten: {epv}"]
+        shown[suffix] = (figures, fit, odds)
+    lines += followup_reading(results, shown)
     note = ("Post hoc, outside every family (\\cref{sec:schools-followup});"
             " a figure that would, with the others printed, give the"
             " passers among the writers without a gymnasium type away is"
@@ -10660,7 +10735,8 @@ def followup_tables(df, results, out):
         "The gymnasium contrast adjusted for the programme (teknik,"
         " other; naturvetenskap the reference) and prior programming, on"
         " complete cases among the writers ($n$ as a block of five): its"
-        " odds ratio for passing"
+        " odds ratio for passing (to one decimal, since at two it would"
+        " help tell the contrast's possible tables apart)"
         " and its coefficient for the number right, with 95\\,\\%"
         " intervals and whether $p$ is below 0.05; whether the smaller of"
         " the passers and the failers is at least ten per term.  " + note,
@@ -10679,6 +10755,9 @@ The influence is the smallest number of changes: some split of it
 brings zero into the interval and no split of one fewer does.
 A follow-up figure that leaves a single value of the hidden count is
 withheld, one that leaves two prints.
+The reading says the association with passing is not established when
+the exact interval reaches zero, and that it persists when the
+adjusted intervals exclude no effect, and only then.
 The adjusted models fit, print their term, withhold the logistic term
 with question~20 credited for a version-sensitive contrast, and state
 the events per term only as a flag.
@@ -10714,6 +10793,36 @@ def test_a_follow_up_figure_that_pins_is_withheld():
   result["pass_candidates"] = (46, [(11, 32), (11, 33)], 13)
   figures = followup_figures(result, 40, 130)
   assert figures["interval"] == "[$-$0.15, 0.20]"
+
+
+def test_the_reading_of_the_follow_ups():
+  cohort = synthetic_cohort(n=110, seed=8)
+  cohort["gym_independent"] = (cohort["skill"] + 2 * cohort["noise"] < 0
+                               ).astype(float)
+  cohort["programme"] = "naturvetenskap"
+  cohort.loc[::3, "programme"] = "teknik"
+  cohort.loc[1::3, "programme"] = "other"
+  cohort["programmed_before"] = np.random.default_rng(2).integers(
+    0, 2, len(cohort)).astype(float)
+  results = {suffix: bivariate(cohort, suffix,
+                               [("gym_independent", "school", 0)])
+             for suffix in VERSIONS}
+  shown = {suffix: ({"interval": "[x]", "influence": "0"},
+                    followup_models(cohort, suffix), "0.2 [0.1, 0.4] x")
+           for suffix in VERSIONS}
+  lines = followup_reading(results, shown)
+  assert any("not established" in line for line in lines)
+  assert any("persists" in line and "fewer questions right" in line
+             and "0.2 [0.1, 0.4]" in line for line in lines)
+  shown[""] = ({"interval": "[x]", "influence": "1"},) + shown[""][1:]
+  assert not any("not established" in line
+                 for line in followup_reading(results, shown))
+  cohort["gym_independent"] = np.random.default_rng(3).integers(
+    0, 2, len(cohort)).astype(float)
+  shown = {suffix: ({"interval": "[x]", "influence": "1"},
+                    followup_models(cohort, suffix), "1.0 [0.5, 2.0] x")
+           for suffix in VERSIONS}
+  assert followup_reading(results, shown) == []
 
 
 def test_the_adjusted_models():
