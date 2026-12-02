@@ -42,6 +42,12 @@ resolve_schools.py
 test_resolve_schools.py
 exam-patterns.tex
 exam-patterns.pdf
+exam-patterns.aux
+exam-patterns.fdb_latexmk
+exam-patterns.fls
+exam-patterns.log
+exam-patterns.out
+exam-patterns.toc
 .venv/
 __pycache__/
 .pytest_cache/

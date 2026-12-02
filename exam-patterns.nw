@@ -699,7 +699,16 @@ prints.
   1 December had listed as not run; the verified coding became the
   primary resolution and the tiered one a sensitivity resolution, in
   a plan committed before the coding was joined with any outcome
-  (commit baf9ef0, \cref{sec:schools-verified}).
+  (commit 08b50b6, \cref{sec:schools-verified}).
+  A first version of that plan was committed at 11:40:51, before the
+  coder's last two decisions (commits of the private repository at
+  11:42:49 and 11:43:32); a run on it was stopped by the digest guard
+  before any join, and it was replaced by 08b50b6 at 12:13:21, before
+  the join; the first version is on no branch.
+  The review of the rerun found that a school contrast's exact $p$
+  against passing could give a count under five away; from then on it
+  prints as a mark, and a check by enumeration guards the rest
+  (\cref{sec:schools-verified}).
   The coding itself was done after the tiered result had been seen,
   but on a table of school names without students or outcomes.
 \end{description}
@@ -3815,10 +3824,10 @@ def q_mark(value, tex=True):
     return "below .05" if value < 0.05 else "not below .05"
 
 
-def bivariate_rows(results, suffix, marks=False):
+def bivariate_rows(results, suffix, marks=False, p_marks=False):
     """Return the printed rows of a bivariate table for version `suffix`:
     with question 20 credited, or with `marks`, a q-value prints only as
-    its mark."""
+    its mark; with `p_marks`, so does the p-value against passing."""
     rows = []
     for name, r in results.items():
         cells = [tex_escape(name), r["hypothesis"], n_text(r)]
@@ -3828,9 +3837,14 @@ def bivariate_rows(results, suffix, marks=False):
             q = (float("nan") if statistic_withheld(r, kind)
                  else r.get(f"q_{kind}", float("nan")))
             q_cell = q_mark(q) if suffix or marks else p_text(q)
+            p_cell = (q_mark(p) if p_marks and kind == "pass"
+                      else p_text(p))
+            interval = ("[interval withheld]"
+                        if kind == "pass" and r.get("interval_withheld")
+                        and not statistic_withheld(r, kind)
+                        else f"[{number(low)}, {number(high)}]")
             cells += [measure if not math.isnan(effect) else "---",
-                      f"{number(effect)} [{number(low)}, {number(high)}]",
-                      p_text(p), q_cell]
+                      f"{number(effect)} {interval}", p_cell, q_cell]
         rows.append(cells)
     return rows
 
@@ -4818,16 +4832,26 @@ def bivariate_line(name, graded, credited, marks=False):
     for kind, label in (("pass", f"pass ({graded['measure']})"),
                         ("total", "right (rho)")):
         hidden_side = statistic_withheld(credited, kind)
+        credited_q = q_mark(credited.get(f"q_{kind}", float("nan")), False)
+        credited_short = kind == "pass" and credited.get("interval_withheld")
         shown = ("withheld" if hidden_side else
-                 f"{effect_text(credited[kind])} q"
-                 f" {q_mark(credited.get(f'q_{kind}', float('nan')), False)}")
-        label_text = (coarse_verdict(graded, credited, kind) if hidden_side
+                 f"{credited[kind][0]:.2f} [interval withheld] q {credited_q}"
+                 if credited_short else
+                 f"{effect_text(credited[kind])} q {credited_q}")
+        graded_hidden = statistic_withheld(graded, kind)
+        short = kind == "pass" and graded.get("interval_withheld")
+        label_text = (coarse_verdict(graded, credited, kind)
+                      if hidden_side or graded_hidden or short
+                      or credited_short
                       else verdict(graded, credited, kind))
         graded_q = (q_mark(graded.get(f"q_{kind}", float("nan")), False)
                     if marks else q_text(graded, kind))
+        graded_shown = (
+            "withheld" if graded_hidden
+            else f"{graded[kind][0]:.2f} [interval withheld] q {graded_q}"
+            if short else f"{effect_text(graded[kind])} q {graded_q}")
         parts.append(
-            f"{label} {effect_text(graded[kind])} q {graded_q}"
-            f" / Q20 {shown} -> {label_text}")
+            f"{label} {graded_shown} / Q20 {shown} -> {label_text}")
     return head + " " + "; ".join(parts)
 
 
@@ -6091,7 +6115,8 @@ answers in a first pass and decided the rest, so that all 413 are
 verified and every answered stage has a type:
 an answer naming several schools of one type takes that type (8 rows;
 the analysis lead applied the same rule to 9 more rows, where one name
-has several candidate schools of one type);
+has several candidate schools of one type, and the coder confirmed
+this the same day);
 an answer naming several schools of different types is coded mixed
 (7 rows);
 an answer naming a school abroad is coded other, also where it names
@@ -6106,8 +6131,9 @@ and the reviewer know that result too; but the coding was done on a
 table of school names that holds no student and no outcome.
 Against the validated rule resolution (\cref{sec:resolver}) the
 verified coding agrees on 414 of the 480 student-stages of the
-consenting students in the sheet, differs on one (a rule match the
-hand-check had judged wrong), resolves 45 that the rule left open,
+consenting students in the sheet, differs on fewer than five
+student-stages (a rule match the hand-check had judged wrong),
+resolves 45 that the rule left open,
 and loses none; the remaining 20 are blank answers in both.
 
 The coding is a private, local git repository in the data directory,
@@ -6187,6 +6213,50 @@ the municipal cell gives, would be the mixed count.
 \paragraph{Later changes}
 If the author changes a coding decision later, that is a new, dated
 rerun with its own commit, not a correction of this one.
+
+\paragraph{The order of events on 2 December}
+A first version of this plan was committed at 11:40:51, before the
+coder's last two decisions, which the private repository records in
+commits at 11:42:49 and 11:43:32; a run on it was stopped by the
+digest guard before any join, since the coded file had changed; it was
+replaced, with those decisions and the final figures, by commit
+08b50b6 at 12:13:21, before the join.
+The first version is on no branch.
+
+\paragraph{After the rerun (2 December 2026)}
+The review of the rerun found a channel the plan had missed: a school
+contrast's exact $p$ against passing, beside its risk difference, its
+interval, its group sizes (printed exactly in the stage table or the
+programme and basår table) and the number of writers who passed,
+fixes its two-by-two table, and so the passers among the writers
+without the predictor, a count under five at the gymnasium and for
+the basår (in the private outputs since the first run of this
+section).
+From this rerun on, a school contrast's $p$ against passing prints only
+as whether it is below 0.05, in both versions, and the analyse stage
+checks by enumeration, per contrast and version, what the figures
+still printed leave of the passers among the writers without the
+predictor, and withholds the interval against passing, or the whole
+pass side, where fewer than two numbers would remain
+(\cref{sec:schools}).
+On the real outputs, with the pass side against question~20 credited
+already withheld for every school contrast, the check leaves the
+gymnasium and the grundskola contrasts' figures as graded in print,
+with at least two numbers remaining, and withholds the basår
+contrast's interval against passing as graded, which would have left
+a single number; its risk difference and its coarse verdict stay.
+The withholding preferred to it, a third row of missing writers in the
+small-cell gate, would withhold the whole pass side wherever few lack
+the predictor.
+
+The result is read thus.
+The gymnasium contrast against passing is a tendency, with an interval
+that just excludes zero in both versions; exploratory, not robust to
+multiplicity, and not established.
+Its estimate is smaller and less certain on the complete, verified
+coding than on the tiered one; the tiered resolution covers largely
+the same students and was seen before the coding was done, so its
+verdict is no replication.
 
 \subsection{The tiered resolver}
 \label{sec:resolver}
@@ -9116,8 +9186,15 @@ def test_derive_adds_the_school_variables_only_with_the_sheet(tmp_path):
 
 \subsection{The school tables}
 
-The analyse stage writes [[schools.tex]], six tables in one file, and a
-section of [[results.md]].
+The analyse stage writes the school tables, each to a file of its own
+in [[out]], so that the report can copy one table unchanged:
+[[schools-stages.tex]], [[schools-shares.tex]] (only when it is
+printed), [[schools-items.tex]], [[schools-contrasts-graded.tex]],
+[[schools-contrasts-q20.tex]], [[schools-untested.tex]] (only when a
+contrast is not tested), [[schools-sensitivity.tex]] and
+[[schools-missing.tex]]; and a section of [[results.md]].
+A table left out on a run has its file removed, and so has the single
+[[schools.tex]] of earlier runs, so that no stale table is copied.
 The first counts the writers by the primary category of each stage's
 answer, with the rules for small counts of every other count table:
 a row's total is printed, so a count of one to four is hidden and,
@@ -9263,7 +9340,10 @@ each resolution's two register predictors on their own, and printed
 only coarsely: whether the estimate as graded has the primary's sign,
 where the primary's is printed, and whether the association holds in
 both versions; or that a group has fewer than ten writers; or that
-the resolution gives every student the primary's value.
+the resolution gives every student the value the primary or an
+earlier sensitivity resolution gives, which it names (at the
+gymnasium every accepted tier is the tiered resolution of 1 December,
+since every accepted tier was primary there).
 Where the primary association holds and a smaller resolution's does
 not, the verdict says that it is not established on the smaller
 resolution, with the share of the primary's students it covers, in
@@ -9289,6 +9369,22 @@ def sensitivity_text(graded, credited, main, kind):
     return (f"{sign} as the primary; " if sign else "") + text
 
 
+def identical_resolution(df, name, resolution):
+    """Return the short name of the primary or of an earlier sensitivity
+    resolution that gives every student the same value of `name` as
+    `resolution` does, or None."""
+    column = f"{name}_{resolution}"
+    if column not in df:
+        return None
+    if df[column].equals(df[name]):
+        return "primary"
+    for earlier in itertools.takewhile(lambda r: r != resolution,
+                                       SENSITIVITY):
+        if df[column].equals(df[f"{name}_{earlier}"]):
+            return SENSITIVITY[earlier].split(" (")[0]
+    return None
+
+
 def sensitivity_verdicts(df, primary):
     """Return {(predictor, resolution): {kind: verdict text}}; `primary`
     is the pair of the primary results as graded and credited."""
@@ -9297,9 +9393,10 @@ def sensitivity_verdicts(df, primary):
     for name in REGISTER_PREDICTORS:
         for resolution in SENSITIVITY:
             column = f"{name}_{resolution}"
-            if column in df and df[column].equals(df[name]):
+            same = identical_resolution(df, name, resolution)
+            if same:
                 verdicts[(name, resolution)] = {
-                    kind: "identical to the primary"
+                    kind: f"identical to the {same}"
                     for kind in ("pass", "total")}
                 continue
             if column not in df or not contrast_testable(wrote, column):
@@ -9368,6 +9465,167 @@ def single_schools(wrote):
     return result
 @
 
+A school contrast's figures against passing can give away a count
+that no table prints.
+The flow prints how many writers passed in each outcome version; the
+stage table and the programme and basår table print the two groups of
+a contrast exactly; so the passers in its two-by-two table, once
+known, leave the passers among the writers without the predictor,
+and at the gymnasium and for the basår those writers are few.
+The risk difference to two decimals, its interval and Fisher's exact
+$p$ to three decimals together fix the two-by-two table: a reader can
+try every pair of passers in the two groups and keep those that give
+the printed figures.
+So a school contrast's $p$ against passing prints only as whether it
+is below 0.05, as its $q$ does, in both versions, and the analyse stage
+checks, per contrast and version, what the figures still printed
+leave, and withholds more where they leave too little, without asking
+anyone.
+
+The check takes the reader to know the program, its seeds, the group
+sizes, the number who passed and the number of writers without the
+predictor, but not the order of the rows, which the bootstrap's
+resamples depend on.
+\begin{enumerate}
+\item A pair of passers in the two groups is feasible if its risk
+  difference rounds to the printed one, its $p$ falls on the printed
+  side of 0.05, and the passers it leaves among the writers without
+  the predictor are between none and all of them.
+\item For each feasible pair, the share of [[PIN_ORDERS]] random
+  orders of its students in which both interval ends round to the
+  printed ones is its evidence; a pair remains if its share is
+  positive and at least [[PIN_SHARE]] of the largest share among the
+  pairs.
+  A pair that matches the interval only in a rare order is no
+  protection: a reader would set it aside.
+\item The hidden count's possible values are the passed less the
+  pair's passers, over the remaining pairs; at least two must remain.
+\item If fewer remain, the contrast's interval against passing in that
+  version is withheld (its risk difference stays, and so does the
+  coarse verdict), and the values are counted again over the feasible
+  pairs alone; if still fewer than two remain, the whole pass side of
+  that version is withheld and only the coarse verdict prints.
+\end{enumerate}
+The orders are drawn with fixed seeds, so the check gives the same
+answer on every run; four hundred orders were found to give the same
+remaining pairs as twice as many on the real outputs.
+The resamples do not depend on the order, only on the predictor's
+seed and the number of students, so they are drawn once, exactly as
+[[bootstrap_interval]] draws them, and the risk difference is computed
+over all of them at once, which makes the check fast enough to run on
+every analysis.
+The alternative, a third row of missing writers in the small-cell
+gate, would withhold the whole pass side wherever few lack the
+predictor.
+
+<<constants>>=
+PIN_ORDERS = 400
+PIN_SHARE = 0.1
+<<functions>>=
+def feasible_pairs(n1, n0, missing, passed, effect, below, p_shown=None):
+    """Return the (a, c) passers in the two groups that the printed
+    risk difference `effect` and the side of 0.05 (`below`) allow,
+    leaving 0 to `missing` passers among the writers without the
+    predictor when `passed` writers passed; with `p_shown`, the exact
+    p as `p_text` prints it constrains too."""
+    pairs = []
+    for a in range(n1 + 1):
+        for c in range(n0 + 1):
+            if (number(a / n1 - c / n0) != effect
+                    or not 0 <= passed - a - c <= missing):
+                continue
+            p = stats.fisher_exact([[a, n1 - a], [c, n0 - c]]).pvalue
+            if (p < 0.05) == below and (not p_shown or p_text(p) == p_shown):
+                pairs.append((a, c))
+    return pairs
+
+
+def interval_shares(n1, n0, pairs, shown, name, orders=PIN_ORDERS):
+    """Return {pair: share of random orders whose interval ends round
+    to the printed `shown`}."""
+    x = np.array([1.0] * n1 + [0.0] * n0)
+    resamples = resample_indices(n1 + n0, name)
+    indices = [np.random.default_rng(order).permutation(n1 + n0)
+               for order in range(orders)]
+    shares = {}
+    for a, c in pairs:
+        y = np.array([1.0] * a + [0.0] * (n1 - a)
+                     + [1.0] * c + [0.0] * (n0 - c))
+        shares[(a, c)] = sum(
+            tuple(number(end) for end in risk_difference_interval(
+                x[index], y[index], resamples)) == tuple(shown)
+            for index in indices) / orders
+    return shares
+
+
+def remaining_pairs(shares):
+    """Return the pairs whose share is positive and at least PIN_SHARE
+    of the largest."""
+    largest = max(shares.values(), default=0)
+    return [pair for pair, share in shares.items()
+            if share > 0 and share >= PIN_SHARE * largest]
+
+
+def hidden_values(passed, pairs):
+    """Return the possible passers among the writers without the
+    predictor."""
+    return {passed - a - c for a, c in pairs}
+
+
+def resample_indices(n, name):
+    """Return the resamples `bootstrap_interval` draws for a predictor
+    of `n` students, one row each, in its order of drawing."""
+    rng = predictor_rng(name)
+    return np.array([rng.integers(0, n, n) for _ in range(BOOTSTRAP)])
+
+
+def risk_difference_interval(x, y, resamples):
+    """Return the percentile interval `bootstrap_interval` gives for
+    the risk difference, computed over all `resamples` at once."""
+    xs, ys = x[resamples], y[resamples]
+    ones, zeros = (xs == 1).sum(axis=1), (xs == 0).sum(axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        values = ((ys * (xs == 1)).sum(axis=1) / ones
+                  - (ys * (xs == 0)).sum(axis=1) / zeros)
+    values = values[(ones > 0) & (zeros > 0)]
+    if len(values) < len(resamples) / 2:
+        return float("nan"), float("nan")
+    return tuple(np.percentile(values, [2.5, 97.5]))
+
+
+def guard_pass_figures(df, results):
+    """Withhold, per school contrast and version, the interval against
+    passing or the whole pass side where the printed figures would
+    leave fewer than two values of the passers among the writers
+    without the predictor; return {(name, suffix): (feasible pairs,
+    remaining pairs, what prints)}."""
+    report = {}
+    for suffix, version in results.items():
+        wrote = df[df[f"pass{suffix}"].notna()]
+        passed = int(wrote[f"pass{suffix}"].sum())
+        for name, result in version.items():
+            effect, low, high, p = result["pass"]
+            if statistic_withheld(result, "pass") or math.isnan(p):
+                continue
+            rows = wrote[[name, f"pass{suffix}", f"total_right{suffix}"]
+                         ].dropna()
+            n1, n0 = int((rows[name] == 1).sum()), int((rows[name] == 0).sum())
+            missing = len(wrote) - n1 - n0
+            pairs = feasible_pairs(n1, n0, missing, passed, number(effect),
+                                   p < 0.05)
+            kept = remaining_pairs(interval_shares(
+                n1, n0, pairs, (number(low), number(high)), name))
+            shown = "all"
+            if len(hidden_values(passed, kept)) < 2:
+                result["interval_withheld"] = True
+                shown = "effect"
+                if len(hidden_values(passed, pairs)) < 2:
+                    result["hidden_pass"] = True
+                    shown = "verdict"
+            report[(name, suffix)] = (len(pairs), len(kept), shown)
+    return report
+@
+
 The table function puts the pieces together.
 Every count of students it prints has passed through
 [[suppressed_counts]], [[n_text]], [[count_text]] or the missing-data
@@ -9387,17 +9645,28 @@ The missing-data check keeps the instrument table's rule, under which
 its basår row was run and withheld; its counts, too, follow from the
 programme and basår table, but printing its test would add a result.
 
+<<constants>>=
+CONTRAST_FILES = {"": "graded", "_q20": "q20"}
 <<functions>>=
+def school_file(out, table):
+    """Return the path of one school table's file in `out`."""
+    return os.path.join(out, f"schools-{table}.tex")
+
+
 def schools_table(df, out):
-    """Write schools.tex and return the summary section's text."""
+    """Write the school tables, one file each, and return the summary
+    section's text."""
     wrote = df[df["pass"].notna()]
-    path = os.path.join(out, "schools.tex")
+    for stale in ("schools.tex", "schools-shares.tex",
+                  "schools-untested.tex"):
+        if os.path.exists(os.path.join(out, stale)):
+            os.remove(os.path.join(out, stale))
     stage_rows, item_rows = school_counts(wrote)
     absent = int(df["school_sheet"].isna().sum())
     shares = resolved_shares(wrote)
     pinned = shares_pin(shares)
     write_table(
-        path,
+        school_file(out, "stages"),
         f"Added on 1 December 2026, on the coder's verified coding since"
         f" 2 December (\\cref{{sec:schools-verified}}): the school of"
         f" each stage named by the {len(wrote)} consenting students who"
@@ -9420,7 +9689,7 @@ def schools_table(df, out):
     )
     if not pinned:
         write_table(
-            path,
+            school_file(out, "shares"),
             "The share of the writers who answered whose answer each"
             " resolution resolves, in whole per cent.",
             "tab:patterns-schools-shares",
@@ -9429,10 +9698,9 @@ def schools_table(df, out):
                         for s in STAGE_KEYS]
              for name, label in [("primary", "primary")]
              + list(SENSITIVITY.items())],
-            mode="a",
         )
     write_table(
-        path,
+        school_file(out, "items"),
         "The gymnasium programme coded by the keyword rule of"
         " \\cref{sec:schools}, and the basår (undefined for a student who"
         " answered no other school item), among the consenting students"
@@ -9440,7 +9708,6 @@ def schools_table(df, out):
         "tab:patterns-schools-items",
         ["Item", "Category", "Writers"],
         item_rows,
-        mode="a",
     )
     tested = [p for p in SCHOOL_PREDICTORS if contrast_testable(wrote, p[0])]
     untested = [p[0] for p in SCHOOL_PREDICTORS if p not in tested]
@@ -9449,25 +9716,35 @@ def schools_table(df, out):
         results[suffix] = bivariate(df, suffix, tested) if tested else {}
         for result in results[suffix].values():
             result["ranged"] = False
+    guard_pass_figures(df, results)
+    for suffix in VERSIONS:
         write_table(
-            path,
+            school_file(out, f"contrasts-{CONTRAST_FILES[suffix]}"),
             f"The school contrasts with at least ten writers in each"
             f" group against the exam outcome ({VERSIONS[suffix]}), as in"
             f" the bivariate tables; their $q$-values form a family of"
             f" their own, the third, added after the results of the other"
             f" two were known, and every row is exploratory.  $q$ prints"
             f" only as whether it is below 0.05, in both versions,"
-            f" computed over the whole family.",
+            f" computed over the whole family, and so does $p$ against"
+            f" passing, since with the printed group sizes and the number"
+            f" who passed it would give the passers among the writers"
+            f" without the predictor away.  An interval against passing"
+            f" printed as withheld, or a pass side printed as ---, is held"
+            f" back because with the other printed figures it would leave"
+            f" fewer than two possible numbers of those passers; the"
+            f" summary's coarse verdict still says whether the association"
+            f" holds in both versions.",
             f"tab:patterns-schools{suffix}",
             ["Predictor", "H", "$n$", "", "Pass: effect [CI]", "$p$",
              "$q$", "", "Right: effect [CI]", "$p$", "$q$"],
-            bivariate_rows(results[suffix], suffix, marks=True),
-            mode="a",
+            bivariate_rows(results[suffix], suffix, marks=True,
+                           p_marks=True),
         )
     sizes = {name: contrast_sizes(wrote, name) for name in untested}
     if untested:
         write_table(
-            path,
+            school_file(out, "untested"),
             "The school contrasts not tested, since a group has fewer"
             " than ten writers: the writers in each group.",
             "tab:patterns-schools-untested",
@@ -9475,11 +9752,10 @@ def schools_table(df, out):
             [[tex_escape(name), count_text(a), count_text(b)]
              for name, (a, b) in sizes.items()],
             columns="lrr",
-            mode="a",
         )
     verdicts = sensitivity_verdicts(df, (results[""], results["_q20"]))
     write_table(
-        path,
+        school_file(out, "sensitivity"),
         "The register contrasts under the sensitivity resolutions,"
         " outside the family and printed only as verdicts, since their"
         " figures beside the primary ones could be subtracted: whether"
@@ -9488,30 +9764,75 @@ def schools_table(df, out):
         " both outcome versions; where the primary holds and a smaller"
         " resolution does not, that it is not established on it, with"
         " the share of the primary's students it covers.  A resolution"
-        " that gives every student the primary's value is identical to"
-        " the primary.",
+        " that gives every student the value of the primary or of a"
+        " resolution above it is printed as identical to that one.",
         "tab:patterns-schools-sensitivity",
         ["Predictor", "Resolution", "Pass", "Right"],
         [[tex_escape(name), SENSITIVITY[resolution],
           texts["pass"], texts["total"]]
          for (name, resolution), texts in verdicts.items()],
         columns="llll",
-        mode="a",
     )
     missing, missing_lines = missing_rows(df, SCHOOL_MISSING_CHECKS)
     write_table(
-        path,
+        school_file(out, "missing"),
         "Do the writers without a school predictor pass at a different"
         " rate?  As in the missing-data table.",
         "tab:patterns-schools-missing",
         ["Predictor", "Outcome", "With", "Without", "Difference", "$p$"],
         missing_lines,
         columns="llrrrr",
-        mode="a",
     )
     singles = single_schools(wrote)
     return school_summary(stage_rows, item_rows, results, sizes,
-                          verdicts, missing, singles, absent, pinned)
+                          verdicts, missing, singles, absent, pinned,
+                          school_readings(df, results))
+@
+
+An association of the third family that holds in both versions but
+not against multiplicity is read in words in the summary, so that a
+reader of the results alone does not take it for established: a
+tendency, with an interval that excludes zero, \enquote{just} where an
+end lies within 0.02 of it.
+For a register predictor it is also set beside the tiered resolution
+of 1 December, without that resolution's figures: whether the
+estimate is smaller on the verified coding and its interval's end
+nearest zero nearer to it, that is less certain.
+The tiered resolution covers largely the same students and was seen
+before the coding was done, so agreement with it is no replication,
+and the summary says so.
+
+<<functions>>=
+def school_readings(df, results):
+    """Return the summary's reading of each school association that
+    holds in both versions without being robust to multiplicity."""
+    graded, credited = results[""], results["_q20"]
+    lines = []
+    for name in graded:
+        for kind, outcome in (("pass", "passing"),
+                              ("total", "the number of questions right")):
+            if (statistic_withheld(graded[name], kind)
+                    or (kind == "pass"
+                        and graded[name].get("interval_withheld"))
+                    or not verdict(graded[name], credited[name],
+                                   kind).startswith("both; not robust")):
+                continue
+            effect, low, high, _ = graded[name][kind]
+            just = "just " if min(abs(low), abs(high)) <= 0.02 else ""
+            text = (f"- {name} against {outcome}: a tendency, with an"
+                    f" interval that {just}excludes zero in both versions;"
+                    f" exploratory, not robust to multiplicity")
+            tiered = f"{name}_tiered"
+            if name in REGISTER_PREDICTORS and tiered in df:
+                other = bivariate(df, "", [(tiered, "school", 0)])[tiered]
+                _, other_low, other_high, _ = other[kind]
+                if (abs(effect) < abs(other[kind][0])
+                        and min(abs(low), abs(high))
+                        < min(abs(other_low), abs(other_high))):
+                    text += ("; smaller and less certain on the complete,"
+                             " verified coding than on the tiered one")
+            lines.append(text + ".")
+    return lines
 @
 
 The summary repeats the tables in plain text, with the same lines for
@@ -9536,6 +9857,9 @@ SCHOOL_LIMITS = [
     " attended, or a school a student left out, and an answer naming"
     " schools of different types is mixed rather than resolved.  A"
     " later change of a coding decision is a new, dated rerun.",
+    "- The tiered (1 December) sensitivity row covers largely the same"
+    " students and was seen before the coding was done: agreement with"
+    " it is not a replication.",
     "- A sensitivity verdict 'not established on the smaller resolution'"
     " means the association was not established there, on fewer"
     " students, with the sign given; it is not a failure to replicate.",
@@ -9553,14 +9877,18 @@ SCHOOL_LIMITS = [
     " differently typed schools with the same stem in one known case),"
     " now concern the sensitivity resolutions only.",
     "- Not run, for the author to decide (suggested by the reviewer after"
-    " the results): a model adjusted for such characteristics, the"
-    " estimate within programmes, bounds for the students without a"
-    " type, the contrasts without 'other'.  The rerun after the coder's"
-    " verification, also suggested then, is this one.",
+    " the verified rerun): an exact or permutation interval for the pass"
+    " difference; influence, that is how many students' outcomes would"
+    " move the interval across zero; adjustment for the programme and"
+    " prior programming; the rows the analysis lead applied a rule to,"
+    " those whose type the coder states, and those marked likely or"
+    " guess, left out or coded the other way; bounds for the writers"
+    " without a gymnasium type; mixed counted as municipal at the"
+    " grundskola.",
 ]
 <<functions>>=
 def school_summary(stage_rows, item_rows, results, sizes, verdicts,
-                   missing, singles, absent, pinned):
+                   missing, singles, absent, pinned, readings=()):
     """Return the summary section of the school background."""
     lines = ["", "## Addition: school background (2026-12-01; rerun on"
              " the verified coding 2026-12-02)", "",
@@ -9585,6 +9913,8 @@ def school_summary(stage_rows, item_rows, results, sizes, verdicts,
               f" (writers {count_text(a, False)} with value 1,"
               f" {count_text(b, False)} with 0)"
               for name, (a, b) in sizes.items()]
+    if readings:
+        lines += ["", "Reading (not established):", *readings]
     lines += ["", "Sensitivity resolutions (verdicts only):"]
     lines += [f"- {name}, {SENSITIVITY[resolution]}: pass {texts['pass']};"
               f" right {texts['total']}"
@@ -9617,7 +9947,8 @@ answers a whole per cent allows three counts, and a difference known
 only to be two to four is no more than a printed \enquote{$<5$}.
 The tables are checked end to end on an invented cohort with school
 variables, written as [[analysis.csv]] and read back as the analyse
-stage reads it: the file holds its tables, the stage counts are the
+stage reads it: each table is a file of its own, the single file of earlier runs is
+removed, the stage counts are the
 cohort's, a contrast with a group under ten is not tested and shows
 only its group sizes, the marks are those of the third family's
 $q$-values computed among the tested rows alone, no exact $q$-value is
@@ -9634,6 +9965,22 @@ a smaller resolution that misses an association the primary holds is
 not a failure; one that holds says so with the primary's sign; and a
 primary withheld for a small cell gives no sign and no
 \enquote{not established}, which would tell that it holds.
+A tendency is read as one, \enquote{just} only when an interval end
+lies near zero, and set beside a tiered resolution that is stronger
+and narrower; an association robust to multiplicity gets no such
+reading.
+The check's fast interval is the bootstrap's own on invented data.
+The guard is checked branch by branch on invented contrasts.
+A school contrast's exact $p$ against passing, beside its risk
+difference and group sizes, leaves a single number of passers among
+the writers without the predictor, and the mark that is printed
+instead leaves several, so its figures print in full.
+The bound by the number of writers without the predictor cuts the
+feasible pairs; a pair that matches the interval only in a rare order
+is set aside; a contrast whose interval would leave a single number
+prints its risk difference with the interval withheld and a coarse
+verdict; and one whose risk difference alone leaves a single number,
+as a perfect separation does, has its whole pass side withheld.
 The share resolved counts every verified type, mixed and other
 included, among those who answered, a blank answer aside.
 The gymnasium row's extra sums are checked on invented counts too:
@@ -9674,6 +10021,111 @@ def test_the_primary_share_counts_every_verified_type():
   shares = resolved_shares(wrote)
   assert shares["primary"]["gymnasiet"] == (4, 5)
   assert shares["tiered"]["gymnasiet"] == (2, 5)
+
+
+def test_a_tendency_is_read_as_one(monkeypatch):
+  monkeypatch.setattr(exam_patterns, "BOOTSTRAP", 50)
+  def result(low, high, q):
+    return {"withheld": False, "hypothesis": "school", "sign": 0,
+            "pass": (-0.2, low, high, 0.06), "q_pass": q,
+            "total": (0.0, -0.2, 0.2, 0.9), "q_total": 0.9}
+  results = {"": {"gym_independent": result(-0.45, -0.01, 0.2)},
+             "_q20": {"gym_independent": result(-0.43, -0.03, 0.3)}}
+  passed = np.array([1.0, 0.0] * 34)
+  df = pd.DataFrame({"login": [f"stu{i:03d}" for i in range(68)],
+                     "pass": passed, "total_right": passed * 10 + 5,
+                     "pass_q20": passed, "total_right_q20": passed * 10 + 5,
+                     "gym_independent_tiered": 1 - passed})
+  lines = school_readings(df, results)
+  assert lines == [
+    "- gym_independent against passing: a tendency, with an interval"
+    " that just excludes zero in both versions; exploratory, not robust"
+    " to multiplicity; smaller and less certain on the complete,"
+    " verified coding than on the tiered one."]
+  results[""]["gym_independent"]["pass"] = (-0.2, -0.45, -0.1, 0.01)
+  assert "just" not in school_readings(df.drop(
+    columns="gym_independent_tiered"), results)[0]
+  results[""]["gym_independent"]["q_pass"] = 0.01
+  results["_q20"]["gym_independent"]["q_pass"] = 0.01
+  assert school_readings(df, results) == []
+
+
+def invented_contrast(n1, n0, a, c, missing, passed_missing):
+  """Return an invented cohort for one contrast: `a` of `n1` and `c` of
+  `n0` writers pass, and `passed_missing` of `missing` writers without
+  the predictor."""
+  x = [1.0] * n1 + [0.0] * n0 + [None] * missing
+  y = ([1.0] * a + [0.0] * (n1 - a) + [1.0] * c + [0.0] * (n0 - c)
+       + [1.0] * passed_missing + [0.0] * (missing - passed_missing))
+  return pd.DataFrame({"login": [f"stu{i:03d}" for i in range(len(x))],
+                       "basar": x, "pass": y, "total_right": y,
+                       "pass_q20": y, "total_right_q20": y})
+
+
+def guarded(df):
+  """Return the guard's report and the results it acted on."""
+  results = {"": bivariate(df, "", [("basar", "school", 0)])}
+  return guard_pass_figures(df, results), results[""]["basar"]
+
+
+def test_a_rare_interval_match_is_no_protection():
+  assert remaining_pairs({(1, 2): 0.5, (3, 4): 0.02, (5, 6): 0.0}) == [
+    (1, 2)]
+  assert remaining_pairs({}) == []
+
+
+def test_the_bound_on_the_missing_writers_cuts_the_pairs():
+  wide = feasible_pairs(16, 30, 46, 34, "0.05", False)
+  narrow = feasible_pairs(16, 30, 2, 34, "0.05", False)
+  assert 0 < len(hidden_values(34, narrow)) < len(hidden_values(34, wide))
+  assert all(0 <= 34 - a - c <= 2 for a, c in narrow)
+
+
+def test_an_interval_that_pins_is_withheld(monkeypatch):
+  monkeypatch.setattr(exam_patterns, "BOOTSTRAP", 200)
+  report, result = guarded(invented_contrast(16, 30, 5, 8, 11, 2))
+  assert report[("basar", "")][2] == "effect"
+  assert result["interval_withheld"] and not result.get("hidden_pass")
+  row = bivariate_rows({"basar": result}, "", marks=True, p_marks=True)[0]
+  assert row[4].endswith("[interval withheld]")
+  line = bivariate_line("basar", result, result, marks=True)
+  assert "[interval withheld]" in line and "hold in both" in line
+
+
+def test_a_pass_side_that_pins_is_withheld(monkeypatch):
+  monkeypatch.setattr(exam_patterns, "BOOTSTRAP", 200)
+  report, result = guarded(invented_contrast(11, 13, 11, 0, 14, 3))
+  assert report[("basar", "")][2] == "verdict"
+  assert statistic_withheld(result, "pass")
+  row = bivariate_rows({"basar": result}, "", marks=True, p_marks=True)[0]
+  assert row[4] == "--- [---, ---]"
+  assert "pass (RD) withheld" in bivariate_line("basar", result, result,
+                                                marks=True)
+
+
+def test_the_fast_interval_is_the_bootstrap_interval(monkeypatch):
+  monkeypatch.setattr(exam_patterns, "BOOTSTRAP", 200)
+  rng = np.random.default_rng(4)
+  x = rng.integers(0, 2, 71).astype(float)
+  y = rng.integers(0, 2, 71).astype(float)
+  slow = bootstrap_interval(risk_difference, [x, y],
+                            predictor_rng("invented"))
+  fast = risk_difference_interval(x, y, resample_indices(71, "invented"))
+  assert np.allclose(slow, fast)
+
+
+def test_the_pass_p_pins_and_its_mark_does_not(monkeypatch):
+  monkeypatch.setattr(exam_patterns, "BOOTSTRAP", 200)
+  report, result = guarded(invented_contrast(30, 40, 11, 13, 46, 17))
+  effect, low, high, p = result["pass"]
+  passed = 11 + 13 + 17
+  exact = feasible_pairs(30, 40, 46, passed, number(effect), p < 0.05,
+                         p_shown=p_text(p))
+  assert hidden_values(passed, exact) == {17}
+  marked = feasible_pairs(30, 40, 46, passed, number(effect), p < 0.05)
+  assert len(hidden_values(passed, marked)) >= 2
+  assert report[("basar", "")][2] == "all"
+  assert not result.get("interval_withheld")
 
 
 def test_a_gymnasium_sum_hides_a_lone_cell():
@@ -9733,14 +10185,25 @@ def test_schools_table_end_to_end(tmp_path, monkeypatch):
     df[f"gym_independent_{name}"] = df["gym_independent"]
     df[f"grund_independent_{name}"] = df["grund_independent"]
   df.loc[::3, "grund_independent_t1"] = None
+  df.loc[1::3, "grund_independent_tiered"] = None
+  df["grund_independent_all"] = df["grund_independent_tiered"]
   df["programme"] = rng.choice(["teknik", "naturvetenskap", "other"], n)
   df["teknik_programme"] = df["programme"].map(
     {"teknik": 1.0, "naturvetenskap": 0.0})
   df["basar"] = [1.0] * 6 + [0.0] * 84
   df.to_csv(tmp_path / "analysis.csv", index=False)
   df = load_analysis(tmp_path)
+  (tmp_path / "schools.tex").write_text("stale", encoding="utf-8")
   text = schools_table(df, str(tmp_path))
-  tex = (tmp_path / "schools.tex").read_text()
+  for table in tmp_path.glob("schools-*.tex"):
+    assert table.read_text().count("\\begin{table}") == 1
+  tex = "".join((tmp_path / f"schools-{name}.tex").read_text()
+                for name in ("stages", "shares", "items",
+                             "contrasts-graded", "contrasts-q20",
+                             "untested", "sensitivity", "missing")
+                if (tmp_path / f"schools-{name}.tex").exists())
+  assert not (tmp_path / "schools.tex").exists()
+  assert (tmp_path / "schools-untested.tex").exists()
   stage_lines = 0
   for line in tex.splitlines()[:40]:
     cells = [c.strip() for c in line.rstrip(" \\\\").split("&")]
@@ -9771,8 +10234,11 @@ def test_schools_table_end_to_end(tmp_path, monkeypatch):
     if len(cells) == 11 and cells[0] != "Predictor":
       printed[cells[0].replace("\\_", "_")] = cells[6]
       sizes[cells[0].replace("\\_", "_")] = cells[2]
+      assert cells[5] in ("$<0.05$", "$\\geq 0.05$", "---")
+      assert re.fullmatch(r"\d\.\d{3}|\$<0\.001\$|---", cells[9])
   assert sizes["grund_independent"] == "76"
   assert set(printed) == {name for name, h, s in tested}
+  guard_pass_figures(df, {"": alone})
   for name, q in zip(names, expected):
     if not statistic_withheld(alone[name], "pass"):
       assert printed[name] == ("$<0.05$" if q < 0.05 else "$\\geq 0.05$")
@@ -9789,6 +10255,8 @@ def test_schools_table_end_to_end(tmp_path, monkeypatch):
     "identical to the primary"] * 2
   assert rows[("grund_independent", "T1 and T2")] == [
     "identical to the primary"] * 2
+  assert rows[("grund_independent", "every accepted tier")] == [
+    "identical to the tiered"] * 2
   t1 = rows[("grund_independent", "T1 only")]
   assert all(text.endswith(("holds in both", "does not hold in both"))
              or text.startswith("not established on the smaller")
