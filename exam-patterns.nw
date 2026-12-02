@@ -10290,6 +10290,106 @@ def test_schools_table_end_to_end(tmp_path, monkeypatch):
   assert not re.search(r"\bu\d\b", tex + text)
 @
 
+\subsection{Post hoc follow-ups of the gymnasium contrast (planned 2 December 2026)}
+\label{sec:schools-followup}
+
+On 2 December 2026 the author chose three of the analyses that the
+reviewer of the verified rerun had listed as not run
+(\cref{sec:schools-verified}), all for the gymnasium contrast
+[[gym_independent]].
+They are post hoc: fixed here after every result of this section was
+known, outside every family of $q$-values, labelled as post hoc
+wherever they are printed, and none of them replaces a figure that
+the plan fixed.
+This subsection fixes their methods before any of them is computed.
+
+\paragraph{An exact interval for the risk difference}
+The bootstrap interval of the contrast against passing and Fisher's
+exact test disagree at the edge of significance, so the risk
+difference also gets an interval that does not rest on resampling.
+It is the set of differences $\delta$ that a two-sided exact
+unconditional test does not reject at the 5\,\% level.
+For a hypothesised $\delta$ and a pass rate $\pi$ of the municipal
+group, the pass counts of the two groups are independent binomials
+with rates $\pi + \delta$ (independent) and $\pi$ (municipal) over the
+groups' sizes; the test's statistic is the distance
+$|\hat p_1 - \hat p_0 - \delta|$ of a table's risk difference from
+$\delta$, and its $p$-value is the probability of a table at least as
+far from $\delta$ as the observed one, maximised over every $\pi$ that
+keeps both rates in $[0, 1]$, so that the test holds its level
+whatever the unknown rate $\pi$.
+$\delta$ runs over a grid of step 0.001 on $[-1, 1]$ and $\pi$ over a
+grid of step 0.001 within its range; the interval is the smallest and
+the largest $\delta$ of the grid that is not rejected.
+A maximum over the grid of $\pi$ can fall short of the maximum over
+every $\pi$, so the interval can be a little narrower than the exact
+one; at the two decimals printed the difference is expected to vanish,
+and the implementation checks it on a finer grid near the ends.
+It uses no random numbers.
+It is computed in both outcome versions.
+
+\paragraph{Influence}
+The smallest number $k$ of writers whose pass outcome would have to
+change for the exact interval above to include zero, in each version.
+Only changes towards zero count: for a negative difference, a writer
+of the independent group who failed taken to pass, or a writer of
+the municipal group who passed taken to fail (the other way round for
+a positive one); every split of $k$ between the two groups is tried,
+and $k$ is the smallest that brings zero into the interval, zero if
+it is there already.
+It is defined on the exact interval, not on the bootstrap's, because
+the exact interval depends on the counts alone, while the bootstrap's
+would depend on which students' outcomes changed.
+
+\paragraph{The contrast adjusted}
+A logistic model of passing and a linear model of the number of
+questions right, in both versions, on the complete cases among the
+writers, with [[gym_independent]], the programme as two indicators
+(teknik and other, naturvetenskap the reference; a blank answer is
+missing) and [[programmed_before]]; no other term and no selection.
+The models are fitted as the fixed models are (\cref{sec:analysis}):
+separation and non-convergence are reported, not forced, and the
+linear model has HC3 standard errors.
+Only the term of [[gym_independent]] is printed: the odds ratio with
+its 95\,\% interval and the linear coefficient with its interval, each
+$p$ as whether it is below 0.05, and $n$ as the fixed models print it.
+The events per variable are stated only as whether the smaller of the
+passers and the failers in the model, over its four terms, is at
+least ten: the number who passed among the complete cases would,
+beside the flow, give the outcomes of the few left out, as for the
+fixed models.
+
+\paragraph{Disclosure}
+Every figure goes through the rules of the section.
+With question~20 credited the contrast's pass side is withheld by the
+rule across versions, so the exact interval and the influence are
+withheld in that version too, and so is the logistic term there.
+As graded, the guard of the pass figures (\cref{sec:schools}) takes
+every printed figure of the contrast against passing together: the
+figures the plan fixed, as decided by the guard under its threshold;
+then the exact interval, added only if the feasible pairs that also
+give the printed exact interval still leave at least two values of
+the hidden count; then the influence, likewise.
+A follow-up figure that would leave fewer is withheld, automatically,
+and the table says so.
+The adjusted terms are not counted as a constraint on the hidden
+count: they depend on how the programme and prior programming are
+distributed over the contrast's two-by-two table, which no table
+prints.
+Whether the contrast's bootstrap interval is printed at all is still
+the author's choice: the guard keeps a candidate whose share is at
+least a tenth of the largest, the reviewer would ask for a third, and
+under a third the interval would be withheld.
+The threshold is one named constant ([[PIN_SHARE]]), so the choice is
+a change of one line; the follow-ups print what the guard allows
+under the threshold in force.
+
+\paragraph{Outputs}
+[[schools-followup-interval.tex]] (the exact intervals),
+[[schools-followup-influence.tex]] and [[schools-followup-models.tex]],
+each a file of its own, and a subsection of the school section of
+[[results.md]]; every other output stays as it is.
+
 \section{Online participation (added 2 December 2026)}
 \label{sec:zoom}
 
