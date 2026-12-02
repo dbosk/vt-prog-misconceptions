@@ -9644,6 +9644,8 @@ def guard_pass_figures(df, results):
                 if len(hidden_values(passed, pairs)) < 2:
                     result["hidden_pass"] = True
                     shown = "verdict"
+            result["pass_candidates"] = (
+                passed, pairs if shown == "effect" else kept, missing)
             report[(name, suffix)] = (len(pairs), len(kept), shown)
     return report
 @
@@ -9806,9 +9808,11 @@ def schools_table(df, out):
         columns="llrrrr",
     )
     singles = single_schools(wrote)
+    followups = followup_tables(df, results, out)
     return school_summary(stage_rows, item_rows, results, sizes,
                           verdicts, missing, singles, absent, pinned,
-                          school_readings(df, results))
+                          school_readings(df, results)) + "\n".join(
+                              followups) + "\n"
 @
 
 An association of the third family that holds in both versions but
@@ -10213,6 +10217,7 @@ def test_schools_table_end_to_end(tmp_path, monkeypatch):
   df["teknik_programme"] = df["programme"].map(
     {"teknik": 1.0, "naturvetenskap": 0.0})
   df["basar"] = [1.0] * 6 + [0.0] * 84
+  df["programmed_before"] = rng.integers(0, 2, n).astype(float)
   df.to_csv(tmp_path / "analysis.csv", index=False)
   df = load_analysis(tmp_path)
   (tmp_path / "schools.tex").write_text("stale", encoding="utf-8")
@@ -10288,6 +10293,13 @@ def test_schools_table_end_to_end(tmp_path, monkeypatch):
   assert f"- gymnasiet: {int((gym_units >= 5).sum())} (" in text
   assert "stu0" not in tex + text
   assert not re.search(r"\bu\d\b", tex + text)
+  for name in ("interval", "influence", "models"):
+    assert (tmp_path / f"schools-followup-{name}.tex").exists()
+  models = (tmp_path / "schools-followup-models.tex").read_text()
+  for line in models.split("\\midrule")[1].splitlines():
+    if "&" in line:
+      assert "--" in line.split("&")[1]
+  assert "### Post hoc follow-ups of the gymnasium contrast" in text
 @
 
 \subsection{Post hoc follow-ups of the gymnasium contrast (planned 2 December 2026)}
@@ -10389,6 +10401,301 @@ under the threshold in force.
 [[schools-followup-influence.tex]] and [[schools-followup-models.tex]],
 each a file of its own, and a subsection of the school section of
 [[results.md]]; every other output stays as it is.
+
+\subsection{Computing the follow-ups}
+
+The exact interval inverts the test over the grid of differences.
+For one $\delta$ the probabilities of all tables are the outer product
+of the two groups' binomial probabilities, so the tail probability for
+every $\pi$ of the grid is one matrix product; the ends are then
+recomputed on a grid of $\pi$ ten times finer for the differences
+within 0.01 of each end, which is the check that the plan names.
+Whether zero lies in the interval, which the influence asks again and
+again, needs only the differences at and beyond zero, so it is
+answered without the whole interval.
+The search for the influence stops at [[INFLUENCE_LIMIT]] changes and
+then prints that it found none up to there; that bounds its time and
+is far beyond what an interval this close to zero needs.
+
+<<constants>>=
+EXACT_STEP = 0.001
+INFLUENCE_LIMIT = 30
+FOLLOWUP_MODEL = ["gym_independent", "programme_teknik",
+                  "programme_other", "programmed_before"]
+<<functions>>=
+def exact_p_values(a, n1, c, n0, deltas, pi_step=EXACT_STEP):
+    """Return the exact unconditional p-values of H0: p1 - p0 = delta,
+    for a passers of n1 and c of n0, each maximised over the grid of
+    pi of step `pi_step`; every delta is a multiple of `pi_step`."""
+    rates = np.arange(round(1 / pi_step) + 1) * pi_step
+    first_all = stats.binom.pmf(np.arange(n1 + 1)[None, :], n1,
+                                rates[:, None])
+    second_all = stats.binom.pmf(np.arange(n0 + 1)[None, :], n0,
+                                 rates[:, None])
+    differences = (np.arange(n1 + 1)[:, None] / n1
+                   - np.arange(n0 + 1)[None, :] / n0)
+    last = len(rates) - 1
+    values = []
+    for delta in deltas:
+        shift = int(round(delta / pi_step))
+        low, high = max(0, -shift), min(last, last - shift)
+        observed = abs(a / n1 - c / n0 - delta)
+        extreme = (np.abs(differences - delta) >= observed - 1e-12
+                   ).astype(float)
+        first = first_all[low + shift:high + shift + 1]
+        second = second_all[low:high + 1]
+        values.append(float(((first @ extreme) * second).sum(axis=1).max()))
+    return np.array(values)
+
+
+def exact_p(a, n1, c, n0, delta, pi_step=EXACT_STEP):
+    """Return the exact unconditional p-value of one delta."""
+    return exact_p_values(a, n1, c, n0, [delta], pi_step)[0]
+
+
+def exact_interval(a, n1, c, n0):
+    """Return the exact unconditional 95 % interval of the risk
+    difference: the hull of the grid's differences not rejected, its
+    ends refined on a finer grid of pi."""
+    deltas = np.round(np.arange(-1, 1 + EXACT_STEP / 2, EXACT_STEP), 6)
+    kept = deltas[exact_p_values(a, n1, c, n0, deltas) > 0.05]
+    ends = []
+    for end in (kept.min(), kept.max()):
+        near = deltas[np.abs(deltas - end) <= 0.01 + 1e-9]
+        fine = near[exact_p_values(a, n1, c, n0, near, EXACT_STEP / 10)
+                    > 0.05]
+        ends.append(fine)
+    low = ends[0].min() if len(ends[0]) else kept.min()
+    high = ends[1].max() if len(ends[1]) else kept.max()
+    return float(low), float(high)
+
+
+def includes_zero(a, n1, c, n0):
+    """Return whether the exact interval includes zero: zero is not
+    rejected, or a difference beyond zero, on the far side from the
+    estimate, is not rejected, so that the hull spans zero."""
+    far = 1 if a / n1 - c / n0 < 0 else -1
+    deltas = np.round(np.arange(0, 1 + EXACT_STEP / 2, EXACT_STEP), 6) * far
+    return bool((exact_p_values(a, n1, c, n0, deltas) > 0.05).any())
+
+
+def influence(a, n1, c, n0):
+    """Return the smallest number of outcome changes towards zero that
+    brings zero into the exact interval, 0 if it is there; None if no
+    number up to INFLUENCE_LIMIT does."""
+    if includes_zero(a, n1, c, n0):
+        return 0
+    towards = 1 if a / n1 - c / n0 < 0 else -1
+    for k in range(1, INFLUENCE_LIMIT + 1):
+        for i in range(k + 1):
+            a2, c2 = a + towards * i, c - towards * (k - i)
+            if (0 <= a2 <= n1 and 0 <= c2 <= n0
+                    and includes_zero(a2, n1, c2, n0)):
+                return k
+    return None
+@
+
+The guard takes the follow-up figures one at a time, on the pairs the
+planned figures leave ([[guard_pass_figures]] keeps them with the
+result): a figure prints only if the pairs that also give its printed
+value still leave two values of the hidden count, and the pairs it
+keeps are those the next figure starts from.
+
+<<functions>>=
+def interval_text(interval):
+    """Return an interval as printed."""
+    return f"[{number(interval[0])}, {number(interval[1])}]"
+
+
+def followup_figures(result, n1, n0):
+    """Return {figure: printed text or None (withheld)} of the exact
+    interval and the influence of one contrast in one version."""
+    if statistic_withheld(result, "pass") or "pass_candidates" not in result:
+        return {"interval": None, "influence": None}
+    passed, pairs, _ = result["pass_candidates"]
+    a, c = result["pass_true"]
+    figures = {}
+
+    def influence_text(a, c):
+        k = influence(a, n1, c, n0)
+        return str(k) if k is not None else f"more than {INFLUENCE_LIMIT}"
+
+    computed = {
+        "interval": lambda a, c: interval_text(exact_interval(a, n1, c, n0)),
+        "influence": influence_text,
+    }
+    for figure, compute in computed.items():
+        shown = compute(a, c)
+        same = [pair for pair in pairs if compute(*pair) == shown]
+        if len(hidden_values(passed, same)) >= 2:
+            figures[figure], pairs = shown, same
+        else:
+            figures[figure] = None
+    return figures
+
+
+def followup_models(df, suffix):
+    """Return the adjusted fits of the gymnasium contrast in one
+    version, as `fit_model` returns them, with the term's withholding
+    and the events per variable as a flag."""
+    data = df.copy()
+    data["programme_teknik"] = (data["programme"] == "teknik").astype(float)
+    data["programme_other"] = (data["programme"] == "other").astype(float)
+    data.loc[data["programme"].isna(), ["programme_teknik",
+                                        "programme_other"]] = np.nan
+    fit = fit_model(data, FOLLOWUP_MODEL, suffix)
+    fit["withheld"] = ({"gym_independent"} if suffix
+                       and version_sensitive(df, "gym_independent")
+                       else set())
+    fit["epv_ok"] = (min(fit["events"], fit["n"] - fit["events"])
+                     / len(FOLLOWUP_MODEL) >= 10)
+    return fit
+@
+
+The tables print the figures per version, each with its label as post
+hoc; a withheld figure is said to be withheld.
+The models' $n$ prints as a block of five, not as the fixed models
+print it: beside the contrast's own $n$, which the association table
+prints exactly, an exact count of the complete cases would give the
+number of writers with a gymnasium type but no programme or no
+answer on prior programming away, which can be one to four.
+
+<<functions>>=
+def followup_tables(df, results, out):
+    """Write the three follow-up tables and return the summary lines."""
+    name = "gym_independent"
+    rows = {"interval": [], "influence": [], "models": []}
+    lines = ["", "### Post hoc follow-ups of the gymnasium contrast"
+             " (2026-12-02; outside every family)", ""]
+    for suffix, label in VERSIONS.items():
+        result = results[suffix].get(name)
+        figures = {"interval": None, "influence": None}
+        if result is not None:
+            wrote = df[df[f"pass{suffix}"].notna()]
+            rows_ = wrote[[name, f"pass{suffix}", f"total_right{suffix}"]
+                          ].dropna()
+            n1 = int((rows_[name] == 1).sum())
+            n0 = int((rows_[name] == 0).sum())
+            result["pass_true"] = (
+                int(rows_[rows_[name] == 1][f"pass{suffix}"].sum()),
+                int(rows_[rows_[name] == 0][f"pass{suffix}"].sum()))
+            figures = followup_figures(result, n1, n0)
+        rows["interval"].append([label, figures["interval"] or "withheld"])
+        rows["influence"].append([label, figures["influence"] or "withheld"])
+        fit = followup_models(df, suffix)
+        logit, ols = fit["logit"], fit["ols"]
+        if name in fit["withheld"] or logit is None:
+            odds = "withheld" if logit is not None else tex_escape(fit["note"])
+        else:
+            low, high = np.exp(logit.conf_int().loc[name])
+            odds = (f"{number(math.exp(logit.params[name]))}"
+                    f" [{number(low)}, {number(high)}]"
+                    f" {q_mark(logit.pvalues[name])}")
+        low, high = ols.conf_int().loc[name]
+        linear = (f"{number(ols.params[name])} [{number(low)}, {number(high)}]"
+                  f" {q_mark(ols.pvalues[name])}")
+        epv = "yes" if fit["epv_ok"] else "no"
+        rows["models"].append([label, bucket(fit["n"], fit["wrote"]),
+                               odds, linear, epv])
+        lines += [f"- {label}: exact interval"
+                  f" {plain(figures['interval'] or 'withheld')}; influence"
+                  f" {figures['influence'] or 'withheld'}; adjusted odds ratio"
+                  f" {plain(odds)}; adjusted coefficient {plain(linear)};"
+                  f" events per term at least ten: {epv}"]
+    note = ("Post hoc, outside every family (\\cref{sec:schools-followup});"
+            " a figure that would, with the others printed, give the"
+            " passers among the writers without a gymnasium type away is"
+            " withheld.")
+    write_table(
+        school_file(out, "followup-interval"),
+        "The gymnasium contrast's exact unconditional 95\\,\\% interval"
+        " of the risk difference against passing.  " + note,
+        "tab:patterns-schools-followup-interval", ["Version", "Interval"],
+        rows["interval"], columns="ll")
+    write_table(
+        school_file(out, "followup-influence"),
+        "The smallest number of writers whose pass outcome, changed"
+        " towards zero, would bring zero into the exact interval.  " + note,
+        "tab:patterns-schools-followup-influence", ["Version", "Writers"],
+        rows["influence"], columns="lr")
+    write_table(
+        school_file(out, "followup-models"),
+        "The gymnasium contrast adjusted for the programme (teknik,"
+        " other; naturvetenskap the reference) and prior programming, on"
+        " complete cases among the writers ($n$ as a block of five): its"
+        " odds ratio for passing"
+        " and its coefficient for the number right, with 95\\,\\%"
+        " intervals and whether $p$ is below 0.05; whether the smaller of"
+        " the passers and the failers is at least ten per term.  " + note,
+        "tab:patterns-schools-followup-models",
+        ["Version", "$n$", "Odds ratio", "Coefficient", "EPV $\\geq 10$"],
+        rows["models"], columns="lrlll")
+    return lines
+@
+
+The follow-ups are checked on invented tables.
+The exact interval holds the estimate, its ends are not rejected on
+the fine grid while the differences just beyond them are, a strong
+difference excludes zero, and at the estimate itself every table is at
+least as far, so the $p$-value is one.
+The influence is the smallest number of changes: some split of it
+brings zero into the interval and no split of one fewer does.
+A follow-up figure that leaves a single value of the hidden count is
+withheld, one that leaves two prints.
+The adjusted models fit, print their term, withhold the logistic term
+with question~20 credited for a version-sensitive contrast, and state
+the events per term only as a flag.
+
+<<test functions>>=
+def test_the_exact_interval_inverts_the_test():
+  low, high = exact_interval(13, 31, 11, 34)
+  assert low < 13 / 31 - 11 / 34 < high
+  fine = EXACT_STEP / 10
+  assert exact_p(13, 31, 11, 34, low, fine) > 0.05
+  assert exact_p(13, 31, 11, 34, round(low - EXACT_STEP, 6), fine) <= 0.05
+  assert exact_p(13, 31, 11, 34, round(high + EXACT_STEP, 6), fine) <= 0.05
+  assert exact_interval(17, 31, 9, 34)[0] > 0
+  assert exact_p(14, 40, 10, 40, 0.1) == pytest.approx(1)
+
+
+def test_the_influence_is_the_smallest_number():
+  k = influence(17, 31, 9, 34)
+  assert k >= 1
+  assert any(includes_zero(17 - i, 31, 9 + k - i, 34) for i in range(k + 1))
+  assert not any(includes_zero(17 - i, 31, 9 + k - 1 - i, 34)
+                 for i in range(k))
+  assert influence(13, 31, 11, 34) == 0
+
+
+def test_a_follow_up_figure_that_pins_is_withheld():
+  result = {"withheld": False, "pass": (0.28, 0.05, 0.5, 0.03),
+            "pass_true": (17, 9)}
+  result["pass_candidates"] = (31, [(17, 9)], 11)
+  assert followup_figures(result, 31, 34) == {"interval": None,
+                                              "influence": None}
+  result["pass_true"] = (11, 32)
+  result["pass_candidates"] = (46, [(11, 32), (11, 33)], 13)
+  figures = followup_figures(result, 40, 130)
+  assert figures["interval"] == "[$-$0.15, 0.20]"
+
+
+def test_the_adjusted_models():
+  cohort = synthetic_cohort()
+  rng = np.random.default_rng(5)
+  cohort["gym_independent"] = rng.integers(0, 2, len(cohort)).astype(float)
+  cohort["programme"] = rng.choice(["teknik", "naturvetenskap", "other",
+                                    None], len(cohort))
+  cohort["programmed_before"] = rng.integers(0, 2,
+                                             len(cohort)).astype(float)
+  fit = followup_models(cohort, "")
+  assert fit["logit"] is not None and "gym_independent" in fit["ols"].params
+  assert fit["n"] == int(cohort["programme"].notna().sum())
+  assert fit["epv_ok"] == (min(fit["events"], fit["n"] - fit["events"])
+                           / 4 >= 10)
+  assert version_sensitive(cohort, "gym_independent")
+  assert followup_models(cohort, "_q20")["withheld"] == {"gym_independent"}
+  assert followup_models(cohort, "")["withheld"] == set()
+@
 
 \section{Online participation (added 2 December 2026)}
 \label{sec:zoom}
