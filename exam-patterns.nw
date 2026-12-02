@@ -716,6 +716,20 @@ prints.
   report's author's request (\cref{sec:zoom}); fixed before the measure
   was joined with any outcome, exploratory, with a fourth family of its
   own.
+  Its first plan commit (15:02:45) was replaced at 15:48:13, before the
+  join, when a fourth export had arrived and the author had decided
+  that the consent covers online participation; a first run in
+  between was stopped by the digest guard (\cref{sec:zoom} gives the
+  order).
+  The plan and the commits on it were recreated on 2 December 2026,
+  before they were published, to remove counts of the consenting
+  students from the plan's prose that, beside the writers' table, gave
+  counts under five away, and to correct the identification shares by
+  month and cite the private repository's corrected commit; their
+  content is otherwise identical.
+  The review added two rules across the outcome versions for this
+  part: an ordinal predictor counted by value, and at most one of the
+  nested predictors printing its pass side in both versions.
 \end{description}
 
 \section{The program as a whole}
@@ -2981,9 +2995,12 @@ def changed_writers(df):
 
 def category_counts(rows, name, binary):
     """Return the counts of a predictor's categories among `rows`: 1, 0
-    and missing for a two-valued predictor, present and missing
-    otherwise."""
+    and missing for a two-valued predictor, each value and missing for
+    one of ORDINAL_CATEGORIES, present and missing otherwise."""
     x = rows[name]
+    if binary and name in ORDINAL_CATEGORIES:
+        return ([int((x == value).sum()) for value in ORDINAL_CATEGORIES[name]]
+                + [int(x.isna().sum())])
     if binary:
         return [int((x == 1).sum()), int((x == 0).sum()),
                 int(x.isna().sum())]
@@ -3001,7 +3018,8 @@ def version_sensitive(df, name, presence=False):
     changed = changed_writers(df)
     if changed.empty:
         return False
-    binary = is_binary(df[name]) and not presence
+    binary = (is_binary(df[name]) or name in ORDINAL_CATEGORIES) \
+        and not presence
     wrote = df[df["pass"].notna()]
     return any(c <= 4 and w > 0 for c, w in
                zip(category_counts(changed, name, binary),
@@ -3741,7 +3759,7 @@ def bivariate(df, suffix, predictors=None):
         }
         results[name]["hidden_pass"] = bool(
             suffix and version_sensitive(df, name)
-            and (is_binary(df[name])
+            and (is_binary(df[name]) or name in ORDINAL_CATEGORIES
                  or rank_biserial_pins(df, name, results[name]["pass"])))
     add_q_values(results)
     return results
@@ -9396,7 +9414,8 @@ def identical_resolution(df, name, resolution, resolutions=None):
 
 
 def sensitivity_verdicts(df, primary, names=None, resolutions=None,
-                         testable=None, hypothesis="school"):
+                         testable=None, hypothesis="school",
+                         borderline=False):
     """Return {(predictor, resolution): {kind: verdict text}}; `primary`
     is the pair of the primary results as graded and credited.  The
     defaults are the school part's: REGISTER_PREDICTORS, SENSITIVITY and
@@ -9427,8 +9446,18 @@ def sensitivity_verdicts(df, primary, names=None, resolutions=None,
                     if name in primary[0] else None)
             verdicts[(name, resolution)] = {
                 kind: sensitivity_text(graded, credited, main, kind)
+                + (BORDERLINE if borderline and near_zero(
+                    graded, credited, kind) else "")
                 for kind in ("pass", "total")}
     return verdicts
+
+
+def near_zero(graded, credited, kind):
+    """Return whether an association that holds in both versions has an
+    interval end within 0.02 of zero in either."""
+    return (holds(graded[kind], credited[kind]).startswith("both")
+            and min(abs(graded[kind][1]), abs(graded[kind][2]),
+                    abs(credited[kind][1]), abs(credited[kind][2])) <= 0.02)
 
 
 def school_counts(wrote):
@@ -10388,6 +10417,9 @@ The adjusted terms are not counted as a constraint on the hidden
 count: they depend on how the programme and prior programming are
 distributed over the contrast's two-by-two table, which no table
 prints.
+That is a judgement, not a proof: an odds ratio of a two-valued term
+with its interval and $n$ may constrain the table more than it seems
+when the other terms are nearly balanced across it.
 Whether the contrast's bootstrap interval is printed at all is still
 the author's choice: the guard keeps a candidate whose share is at
 least a tenth of the largest, the reviewer would ask for a third, and
@@ -10554,6 +10586,11 @@ def followup_models(df, suffix):
 
 The tables print the figures per version, each with its label as post
 hoc; a withheld figure is said to be withheld.
+A withheld figure is computed all the same and was given to the
+author outside the outputs, at the author's request; it is written to
+no file, since printed beside the others it would give a count under
+five away (as graded) or the changed writers away (across the
+versions).
 The models' $n$ prints as a block of five, not as the fixed models
 print it: beside the contrast's own $n$, which the association table
 prints exactly, an exact count of the complete cases would give the
@@ -10717,6 +10754,19 @@ day after that commit and before any join, and this text gives the
 source and its figures with it; the predictors' definitions were not
 changed by it.
 
+\paragraph{The order of events on 2 December}
+The analysis lead fixed the predictors from the group sizes alone.
+A first plan was committed at 15:02:45; a fourth export arrived and the
+per-student table was rebuilt at 15:11--15:12; a first real run was
+stopped by the digest guard before any join; the plan was recreated
+at 15:48:13 with the new facts and the consent decision, the
+predictors unchanged, and only then joined.
+After the review of this part, the plan and the commits on it were
+recreated once more, before publication, to take out counts of the
+consenting students that, beside the writers' table, gave counts under
+five away, and to correct the identification shares by month; they
+are otherwise unchanged.
+
 \subsection{The source and what it measures}
 
 The measure was prepared by an agent without access to any outcome,
@@ -10766,6 +10816,10 @@ The övningar of weeks 37--39 were held in two half-class groups.
   It is the primary predictor, since identification is most complete
   in that period, so that it is the least distorted by the
   identification gap.
+  The period contains the lecture of 24 November, two days before the
+  exam; attending it may reflect preparing for an exam one already
+  expects to manage, so the direction is open (added after the
+  review).
 \item[ [[online_ever]] ] 1 if the student was seen online at any
   lecture or övning, else 0.
 \item[ [[lectures_online]] ] the number of lectures at which the
@@ -10805,6 +10859,26 @@ there is no missing group.
 No direction is expected and no cause is claimed: being seen online
 stands for being online and identified, which changed over the course
 for reasons other than the students' participation.
+
+\paragraph{The result, read after the rerun}
+The three predictors give one finding in three overlapping measures,
+the association with being seen online, [[online_late]] the primary:
+being seen late is a subset of being seen at all, and among the
+writers \enquote{no lecture} is exactly \enquote{never seen}, so the
+three rows of one family do not confirm one another.
+Against passing nothing holds in both versions, and the summary never
+says that students seen online passed more often.
+On the e-mail matches alone the signs are the same, and the
+association of [[online_late]] with the number right rests on an
+interval end next to zero, so it is called borderline; those rows are
+a near-subset of the primary ones, not an independent check.
+What \enquote{seen} and \enquote{not seen} mean stays in front: not
+seen mixes students in the room, absent and online but unidentified;
+being identified needs a KTH login or a full display name, which may
+itself go with diligence; and identification rose over the term, so
+[[online_ever]] is mostly an early-term measure of another kind.
+The analyses the reviewer suggested and that are not run are listed in
+the summary's limits.
 
 \subsection{Deriving the online variables}
 
@@ -10935,10 +11009,33 @@ The $p$-values against passing print as marks, as in the school part,
 and the guard of the pass figures runs; with no writer lacking a
 predictor it has nothing to protect.
 
+The rule across the two outcome versions (\cref{sec:versions}) needs
+two additions here, which the review of this part found.
+First, the ordinal predictor's group sizes print, value by value, and
+beside the two-valued predictors' figures its rank-biserial
+correlation can fix its table of values against passing in both
+versions; so its values count as categories in [[version_sensitive]]
+([[ORDINAL_CATEGORIES]]), as a two-valued predictor's do, and its
+pass side with question~20 credited is withheld when a value holds one
+to four writers whose outcome differs between the versions.
+Second, the three predictors are nested: being seen late is a subset
+of being seen at all, and among the writers \enquote{no lecture} is
+exactly \enquote{never seen}.
+Two of them printed against passing in both versions would give, by
+difference, the changed writers of a set that neither prints, such as
+those seen early but not late; so with question~20 credited at most
+one of them prints its pass side, the first in the list whose own
+check allows it, and the others' are withheld
+([[one_nested_pass_side]]).
+With a single one printed in both versions, only its own categories'
+changed writers can be worked out, and its own check covers those.
+
 <<constants>>=
 ZOOM_PREDICTORS = [("online_late", "zoom", 0), ("online_ever", "zoom", 0),
                    ("lectures_online", "zoom", 0)]
 ZOOM_SENSITIVITY = {"e": "e-mail only"}
+ORDINAL_CATEGORIES = {"lectures_online": (0, 1, 2)}
+BORDERLINE = " (borderline: an interval end next to zero)"
 ZOOM_VALUES = {"online_late": ["not seen", "seen"],
                "online_ever": ["not seen", "seen"],
                "lectures_online": ["0", "1", "2 or more"]}
@@ -10948,15 +11045,29 @@ ZOOM_LIMITS = [
     " families were known.",
     "- The measure is being seen online in Zoom, not attendance: the"
     " teaching was hybrid, so 'not seen' mixes students in the room,"
-    " students absent and students online but not identified.",
+    " students absent and students online but not identified; being"
+    " identified needs a KTH login or a full display name, which may"
+    " itself go with diligence.",
     "- Identification rose over the course (about two in five rows in"
     " September, all rows with an e-mail address from 10 November), so"
     " the measure is not the same across the course; the late period is"
-    " the least affected.",
+    " the least affected, and online_ever is mostly an early-term"
+    " measure of another kind.",
+    "- The late period contains the lecture of 24 November, two days"
+    " before the exam; attending it may reflect preparing for an exam"
+    " one already expects to manage, so the direction is open.",
+    "- The e-mail-only rows are a near-subset of the primary ones, not"
+    " an independent check.",
     "- The thresholds (ten minutes, thirty minutes around the scheduled"
     " time) were set by the preparing agent and not varied; no minutes"
     " are analysed.",
     "- No direction is expected and no cause is claimed.",
+    "- Not run, for the author to decide (suggested by the reviewer):"
+    " online_late without the lecture of 24 November; restricted to 10"
+    " November onwards; lectures and övningar apart; adjusted for the"
+    " engagement measures already in the study; e-mail only within the"
+    " late period; whether being identified by e-mail goes with the"
+    " other engagement measures (no outcomes).",
 ]
 <<functions>>=
 def zoom_testable(wrote, name):
@@ -10976,6 +11087,27 @@ def value_cells_small(df, name):
                     & set(SMALL_COUNTS):
                 return True
     return False
+
+
+def nesting(wrote):
+    """Return the sentence on how the predictors overlap among the
+    writers, from the data."""
+    parts = []
+    if not ((wrote["online_late"] == 1) & (wrote["online_ever"] == 0)).any():
+        parts.append("being seen late is a subset of being seen at all")
+    if ((wrote["lectures_online"] == 0) == (wrote["online_ever"] == 0)).all():
+        parts.append("among the writers '0 lectures' is exactly"
+                     " 'never seen'")
+    return ("  They are nested: " + "; ".join(parts) + ".") if parts else ""
+
+
+def one_nested_pass_side(credited):
+    """Withhold, with question 20 credited, the pass side of every
+    online predictor after the first whose pass side still prints."""
+    printed = [name for name, _, _ in ZOOM_PREDICTORS if name in credited
+               and not statistic_withheld(credited[name], "pass")]
+    for name in printed[1:]:
+        credited[name]["hidden_pass"] = True
 
 
 def zoom_tables(df, out):
@@ -11011,6 +11143,7 @@ def zoom_tables(df, out):
             result["ranged"] = False
             result["withheld"] = (result["withheld"]
                                   or value_cells_small(df, name))
+    one_nested_pass_side(results["_q20"])
     guard_pass_figures(df, results)
     for suffix in VERSIONS:
         write_table(
@@ -11038,7 +11171,7 @@ def zoom_tables(df, out):
     names = [name for name, _, _ in ZOOM_PREDICTORS]
     verdicts = sensitivity_verdicts(
         df, (results[""], results["_q20"]), names, ZOOM_SENSITIVITY,
-        zoom_testable, "zoom")
+        zoom_testable, "zoom", borderline=True)
     write_table(
         os.path.join(out, "zoom-sensitivity.tex"),
         "The online predictors on the e-mail matches alone, outside the"
@@ -11051,14 +11184,19 @@ def zoom_tables(df, out):
           texts["pass"], texts["total"]]
          for (name, resolution), texts in verdicts.items()],
         columns="llll")
-    return zoom_summary(group_rows, results, untested, verdicts)
+    return zoom_summary(group_rows, results, untested, verdicts,
+                        nesting(wrote))
 
 
-def zoom_summary(group_rows, results, untested, verdicts):
-    """Return the summary section of the online part."""
+def zoom_summary(group_rows, results, untested, verdicts, nested=""):
+    """Return the summary section of the online part; `nested` says
+    how the predictors overlap among the writers."""
     lines = ["", "## Addition: online participation (2026-12-02)", "",
-             "Seen online in Zoom (by e-mail or name), not attendance."
-             "  Writers by value:"]
+             "One finding in three overlapping measures: the association"
+             " with being seen online in Zoom (by e-mail or name; not"
+             " attendance), online_late the primary." + nested
+             + "  So the three rows in one family do not confirm one"
+             " another.", "", "Writers by value:"]
     lines += [f"- {row[0].replace(chr(92), '')}, {row[1]}: {plain(row[2])}"
               for row in group_rows if row != "midrule"]
     lines += ["", "Associations (fourth family, exploratory):"]
@@ -11067,6 +11205,9 @@ def zoom_summary(group_rows, results, untested, verdicts):
               for name in graded]
     lines += [f"- zoom {name}: not tested, a value with fewer than ten"
               f" writers" for name in untested]
+    if not any(verdict(graded[name], credited[name], "pass").startswith(
+            "both") for name in graded):
+        lines += ["Against passing, nothing holds in both versions."]
     lines += ["", "On the e-mail matches alone (verdicts only):"]
     lines += [f"- {name}, {ZOOM_SENSITIVITY[resolution]}: pass"
               f" {texts['pass']}; right {texts['total']}"
@@ -11074,6 +11215,15 @@ def zoom_summary(group_rows, results, untested, verdicts):
     lines += ["", *ZOOM_LIMITS]
     return "\n".join(lines) + "\n"
 @
+
+How the predictors overlap is read from the data, and an
+association that holds in both versions with an interval end within
+0.02 of zero is flagged as borderline, one that does not hold never.
+The rule across versions is checked on invented data: the ordinal
+predictor with a value holding two changed writers is sensitive, while
+the same values under a name not counted by value are not; and with
+question~20 credited only the first of the nested predictors whose
+own check allows it keeps its pass side.
 
 The tables are checked end to end on an invented cohort: each table
 is a file of its own, a predictor with a value under ten writers is
@@ -11125,6 +11275,55 @@ def test_zoom_tables_end_to_end(tmp_path, monkeypatch):
   df["online_ever"] = df["online_late"]
   zoom_tables(df, str(tmp_path))
   assert not (tmp_path / "zoom-untested.tex").exists()
+
+
+def test_an_ordinal_counts_by_value_across_versions():
+  values = [0.0] * 31 + [1.0] * 31 + [2.0] * 14
+  graded = [0.0] * len(values)
+  credited = ([1.0] * 11 + [0.0] * (31 - 11) + [1.0] * 13
+              + [0.0] * (31 - 13) + [1.0] * 2 + [0.0] * (14 - 2))
+  df = pd.DataFrame({"lectures_online": values, "other_scale": values,
+                     "pass": graded, "pass_q20": credited})
+  assert version_sensitive(df, "lectures_online")
+  assert not version_sensitive(df, "other_scale")
+  df["total_right"] = df["pass"] * 10 + 5
+  df["total_right_q20"] = df["pass_q20"] * 10 + 5
+  credited = bivariate(df, "_q20", [("lectures_online", "zoom", 0)])
+  assert statistic_withheld(credited["lectures_online"], "pass")
+
+
+def test_the_nesting_is_read_from_the_data():
+  wrote = pd.DataFrame({"online_late": [1, 0, 0, 0],
+                        "online_ever": [1, 1, 0, 0],
+                        "lectures_online": [2, 1, 0, 0]})
+  text = nesting(wrote)
+  assert "subset" in text and "exactly 'never seen'" in text
+  wrote.loc[1, "lectures_online"] = 0
+  assert "exactly" not in nesting(wrote)
+  wrote.loc[3, "online_late"] = 1
+  assert nesting(wrote) == ""
+
+
+def test_a_borderline_interval_is_flagged():
+  def result(low, high):
+    return {"pass": (0.1, low, high, 0.5), "total": (0.2, low, high, 0.5)}
+  assert near_zero(result(0.01, 0.4), result(0.03, 0.4), "total")
+  assert not near_zero(result(0.05, 0.4), result(0.03, 0.4), "total")
+  assert not near_zero(result(-0.01, 0.4), result(0.03, 0.4), "total")
+
+
+def test_one_nested_pass_side_with_question_20():
+  def printable_result():
+    return {"withheld": False, "hidden_pass": False}
+  credited = {name: printable_result() for name, _, _ in ZOOM_PREDICTORS}
+  one_nested_pass_side(credited)
+  assert [statistic_withheld(credited[name], "pass")
+          for name, _, _ in ZOOM_PREDICTORS] == [False, True, True]
+  credited = {name: printable_result() for name, _, _ in ZOOM_PREDICTORS}
+  credited["online_late"]["hidden_pass"] = True
+  one_nested_pass_side(credited)
+  assert [statistic_withheld(credited[name], "pass")
+          for name, _, _ in ZOOM_PREDICTORS] == [True, False, True]
 
 
 def test_a_small_cell_of_an_ordinal_is_caught():
