@@ -4773,7 +4773,8 @@ def plain(text):
     text = str(text).replace("$<5$", "<5").replace("$>", ">")
     if text == "---":
         return "withheld"
-    return re.sub(r"(\d)--(\d)", r"\1-\2", text.replace("$", ""))
+    text = text.replace("$", "").replace("\\geq ", ">=")
+    return re.sub(r"(\d)--(\d)", r"\1-\2", text)
 
 
 def q_text(result, kind):
@@ -5128,6 +5129,8 @@ def analyse(data):
         text += schools_table(df, out)
     if "online_late" in df:
         text += zoom_tables(df, out)
+    if "online_late_no24" in df:
+        text += zoom_followup_tables(df, out)
     with open(os.path.join(out, "results.md"), "w") as outfile:
         outfile.write(text)
     print(f"wrote the tables and results.md to {out}")
@@ -11175,7 +11178,16 @@ def add_zoom_variables(data, rows, digest=ZOOM_DIGEST):
             row[f"online_late{label}"] = late
             row[f"online_ever{label}"] = ever
             row[f"lectures_online{label}"] = lectures
+        row.update(zoom_followup_predictors(seen[row["login"].casefold()]))
     return True
+
+
+def zoom_followup_predictors(row):
+    """Return the post hoc follow-up predictors of one student's row of
+    the per-student file (sec:zoom-followup), by e-mail or name."""
+    return {"online_late_no24": int(int(row["n_late_no24_en"]) >= 1),
+            "online_lecture": int(int(row["n_lecture_en"]) >= 1),
+            "online_ovning": int(int(row["n_ovning_en"]) >= 1)}
 @
 
 The derivation is checked on an invented per-student file: the three
@@ -11189,10 +11201,13 @@ def zoom_file(tmp_path, counts):
   """Write an invented per-student file from {login: (lectures,
   övningar, late) by e-mail or name, the same by e-mail}."""
   fields = ["login"] + [f"n_{kind}_{tier}" for tier in ("e", "en")
-                        for kind in ("lecture", "ovning", "late")]
+                        for kind in ("lecture", "ovning", "late",
+                                     "late_no24")]
   rows = [{"login": login,
            "n_lecture_en": en[0], "n_ovning_en": en[1], "n_late_en": en[2],
-           "n_lecture_e": e[0], "n_ovning_e": e[1], "n_late_e": e[2]}
+           "n_late_no24_en": en[3] if len(en) > 3 else en[2],
+           "n_lecture_e": e[0], "n_ovning_e": e[1], "n_late_e": e[2],
+           "n_late_no24_e": e[3] if len(e) > 3 else e[2]}
           for login, (en, e) in counts.items()]
   (tmp_path / "zoom").mkdir(exist_ok=True)
   write_rows(tmp_path / "zoom" / "per-student.csv", rows, fields)
@@ -11204,7 +11219,7 @@ def test_the_online_variables(tmp_path):
   rows = [{"login": f"stu00{i}"} for i in (1, 2, 3)]
   assert not add_zoom_variables(tmp_path, rows)
   digest = zoom_file(tmp_path, {
-    "stu001": ((3, 1, 1), (1, 1, 0)), "stu002": ((0, 1, 0), (0, 0, 0)),
+    "stu001": ((3, 1, 1, 0), (1, 1, 0)), "stu002": ((0, 1, 0), (0, 0, 0)),
     "stu003": ((0, 0, 0), (0, 0, 0))})
   assert add_zoom_variables(tmp_path, rows, digest)
   first, second, third = rows
@@ -11217,6 +11232,9 @@ def test_the_online_variables(tmp_path):
   assert second["online_ever_e"] == 0
   assert (third["online_late"], third["online_ever"],
           third["lectures_online"]) == (0, 0, 0)
+  assert (first["online_late_no24"], first["online_lecture"],
+          first["online_ovning"]) == (0, 1, 1)
+  assert (second["online_lecture"], second["online_ovning"]) == (0, 1)
 
 
 def test_the_online_file_is_guarded(tmp_path):
@@ -11341,6 +11359,64 @@ def value_cells_small(df, name):
     return False
 
 
+def printed_two_valued(wrote, predictors):
+    """Return the names of the two-valued predictors of `predictors`
+    that are tested, in their order."""
+    return [name for name, _, _ in predictors
+            if len(ZOOM_VALUES[name]) == 2 and zoom_testable(wrote, name)]
+
+
+def nested_checks(df, names):
+    """Return, for every pair of `names` where among the writers one's
+    seen group strictly contains the other's, a dict with the two
+    names, the later-listed one, and whether its pass side is withheld
+    (the difference group's size, passers or failers in either version
+    is one to four) and its group sizes print as blocks (the size
+    is)."""
+    wrote = df[df["pass"].notna()]
+    checks = []
+    for i, first in enumerate(names):
+        for later in names[i + 1:]:
+            a, b = wrote[first] == 1, wrote[later] == 1
+            if (a & ~b).any() and (b & ~a).any() or a.equals(b):
+                continue
+            larger, smaller = (a, b) if (b & ~a).sum() == 0 else (b, a)
+            group = wrote[larger & ~smaller]
+            counts = [len(group)] + [
+                int((group[f"pass{suffix}"] == value).sum())
+                for suffix in VERSIONS for value in (1, 0)]
+            checks.append({
+                "pair": (first, later), "later": later,
+                "within": later if larger is a else first,
+                "withhold": any(c in SMALL_COUNTS for c in counts),
+                "block": len(group) in SMALL_COUNTS})
+    return checks
+
+
+def withhold_pass_sides(results, names):
+    """Withhold the pass side of `names` in every version of
+    `results`."""
+    for version in results.values():
+        for name in names:
+            if name in version:
+                version[name]["hidden_pass"] = True
+
+
+def value_rows(wrote, name, blocked):
+    """Return the group rows of one predictor among the writers, the
+    counts as blocks of five where `blocked`."""
+    labels = ZOOM_VALUES[name]
+    counts = [int((wrote[name] == v).sum()) for v in range(len(labels))]
+    if blocked:
+        cells = [bucket(c, len(wrote)) for c in counts]
+        total = str(len(wrote))
+    else:
+        cells, total = suppressed_counts(counts)
+    return ([[tex_escape(name), label, cell]
+             for label, cell in zip(labels, cells)]
+            + [[tex_escape(name), "total", total], "midrule"])
+
+
 def nesting(wrote):
     """Return the sentence on how the predictors overlap among the
     writers, from the data."""
@@ -11369,13 +11445,12 @@ def zoom_tables(df, out):
     path = os.path.join(out, "zoom-untested.tex")
     if os.path.exists(path):
         os.remove(path)
+    checks = nested_checks(df, printed_two_valued(wrote, ZOOM_PREDICTORS))
+    withhold = {c["later"] for c in checks if c["withhold"]}
+    blocked = {c["later"] for c in checks if c["block"]}
     group_rows = []
-    for name, labels in ZOOM_VALUES.items():
-        counts = [int((wrote[name] == v).sum()) for v in range(len(labels))]
-        cells, total = suppressed_counts(counts)
-        group_rows += [[tex_escape(name), label, cell]
-                       for label, cell in zip(labels, cells)]
-        group_rows += [[tex_escape(name), "total", total], "midrule"]
+    for name, _, _ in ZOOM_PREDICTORS:
+        group_rows += value_rows(wrote, name, name in blocked)
     write_table(
         os.path.join(out, "zoom-groups.tex"),
         f"Added on 2 December 2026: the {len(wrote)} consenting students"
@@ -11395,6 +11470,7 @@ def zoom_tables(df, out):
             result["ranged"] = False
             result["withheld"] = (result["withheld"]
                                   or value_cells_small(df, name))
+    withhold_pass_sides(results, withhold)
     one_nested_pass_side(results["_q20"])
     guard_pass_figures(df, results)
     for suffix in VERSIONS:
@@ -11587,6 +11663,359 @@ def test_a_small_cell_of_an_ordinal_is_caught():
   df["pass"] = [1.0, 0.0] * (len(values) // 2)
   df["pass_q20"] = df["pass"]
   assert not value_cells_small(df, "lectures_online")
+@
+
+\subsection{Computing the online follow-ups}
+
+The follow-ups of \cref{sec:zoom-followup} reuse the online part's
+machinery: [[bivariate]] for the three predictors, whose $q$-values it
+computes but which are not printed, since the follow-ups stand
+outside every family; the small-cell gate and the ten-writers rule;
+and, with question~20 credited, the nested predictors' rule continued
+over the follow-ups.
+The planned predictors are computed again here, only to know which of
+them prints its pass side with question~20 credited; their tables are
+those of [[zoom_tables]].
+A follow-up predictor that gives every writer the value of an earlier
+one is printed as identical to it.
+The guard for nested predictors as graded ([[nested_checks]]) runs
+over the planned and the follow-up two-valued predictors together.
+On the real outputs it found [[online_late]] within [[online_ever]],
+[[online_late_no24]] within [[online_late]] and within
+[[online_ever]], and [[online_ovning]] within [[online_ever]];
+[[online_lecture]] is identical to [[online_ever]] among the writers.
+In the first two pairs the difference group has a count of one to
+four (its size, its passers or its failers, in an outcome version), so
+the pass sides of
+[[online_ever]] (a planned predictor, which the reviewer's check by
+hand had passed) and of [[online_late_no24]] are withheld in both
+versions, their coarse verdicts printing; the other two pairs withhold
+nothing.
+The pass side of [[online_ovning]] with question~20 credited is
+withheld by its own check across the versions.
+Figures withheld were computed and given to the author outside the
+outputs.
+
+<<constants>>=
+ZOOM_FOLLOWUP = [("online_late_no24", "zoom", 0),
+                 ("online_lecture", "zoom", 0),
+                 ("online_ovning", "zoom", 0)]
+ZOOM_VALUES.update({"online_late_no24": ["not seen", "seen"],
+                    "online_lecture": ["not seen", "seen"],
+                    "online_ovning": ["not seen", "seen"]})
+ENGAGEMENT = ["labs_done", "practice_attempts", "page_views"]
+<<functions>>=
+def identical_predictor(wrote, name, earlier):
+    """Return the earlier predictor that gives every writer the same
+    value as `name`, or None."""
+    for other in earlier:
+        if other in wrote and wrote[name].equals(wrote[other]):
+            return other
+    return None
+
+
+def zoom_followup_results(df, withhold=(), identical=()):
+    """Return {suffix: results} of the follow-up predictors tested,
+    but those `identical` to an earlier predictor, with the pass sides
+    of `withhold` withheld (the nested guard as graded) and the nested
+    rule continued from the planned predictors."""
+    wrote = df[df["pass"].notna()]
+    tested = [p for p in ZOOM_FOLLOWUP if zoom_testable(wrote, p[0])
+              and p[0] not in identical]
+    planned = [p for p in ZOOM_PREDICTORS if zoom_testable(wrote, p[0])]
+    results = {}
+    for suffix in VERSIONS:
+        results[suffix] = bivariate(df, suffix, tested) if tested else {}
+        for name, result in results[suffix].items():
+            result["withheld"] = (result["withheld"]
+                                  or value_cells_small(df, name))
+    main = bivariate(df, "_q20", planned) if planned else {}
+    for name, result in main.items():
+        result["withheld"] = result["withheld"] or value_cells_small(df,
+                                                                     name)
+    withhold_pass_sides(results, withhold)
+    withhold_pass_sides({"_q20": main}, withhold)
+    one_nested_pass_side(main)
+    continue_nested(main, results["_q20"])
+    return results, main
+
+
+def continue_nested(main, followups):
+    """Withhold, with question 20 credited, every follow-up's pass side
+    after the first nested predictor, planned or follow-up, whose pass
+    side prints."""
+    printed = any(not statistic_withheld(r, "pass") for r in main.values())
+    for name, _, _ in ZOOM_FOLLOWUP:
+        result = followups.get(name)
+        if result is None or statistic_withheld(result, "pass"):
+            continue
+        if printed:
+            result["hidden_pass"] = True
+        printed = True
+
+
+def followup_rows(results, suffix, identical):
+    """Return the printed rows of the follow-up predictors in one
+    version: effect, interval and p as a mark, no q."""
+    rows = []
+    for name, _, _ in ZOOM_FOLLOWUP:
+        if name in identical:
+            rows.append([tex_escape(name), f"identical to"
+                         f" {tex_escape(identical[name])}", "", "", ""])
+            continue
+        r = results[suffix].get(name)
+        if r is None:
+            rows.append([tex_escape(name), "not tested, a value under ten",
+                         "", "", ""])
+            continue
+        cells = [tex_escape(name), n_text(r)]
+        for kind in ("pass", "total"):
+            effect, low, high, p = printable(r, kind)
+            cells += [f"{number(effect)} [{number(low)}, {number(high)}]"
+                      f" {q_mark(p)}"]
+        cells.append(r["measure"])
+        rows.append(cells)
+    return rows
+
+
+def followup_line(label, name, results, identical):
+    """Return the summary's line of one follow-up predictor in one
+    version (`label`); a withheld pass side gives its coarse verdict."""
+    if name in identical:
+        return f"- {label}, {name}: identical to {identical[name]}"
+    suffix = {v: k for k, v in VERSIONS.items()}[label]
+    r = results[suffix].get(name)
+    if r is None:
+        return f"- {label}, {name}: not tested, a value under ten"
+    parts = []
+    for kind, outcome in (("pass", "pass (RD)"), ("total", "right (rho)")):
+        if statistic_withheld(r, kind):
+            other = results["_q20" if not suffix else ""][name]
+            graded, credited = ((r, other) if not suffix else (other, r))
+            parts.append(f"{outcome} withheld ("
+                         f"{coarse_verdict(graded, credited, kind)})")
+        else:
+            effect, low, high, p = r[kind]
+            parts.append(f"{outcome} {effect:.2f} [{low:.2f}, {high:.2f}]"
+                         f" p {q_mark(p, False)}")
+    return f"- {label}, {name} (n={r['n']}): " + "; ".join(parts)
+
+
+def zoom_adjusted(df, suffix, main):
+    """Return the fit of online_late adjusted for ENGAGEMENT in one
+    version, its logistic term withheld where online_late's pass side
+    is, and the events per term as a flag."""
+    fit = fit_model(df, ["online_late", *ENGAGEMENT], suffix)
+    late = main.get("online_late")
+    fit["withheld"] = ({"online_late"} if suffix and late is not None
+                       and statistic_withheld(late, "pass") else set())
+    fit["epv_ok"] = (min(fit["events"], fit["n"] - fit["events"])
+                     / (1 + len(ENGAGEMENT)) >= 10)
+    return fit
+@
+
+The tables follow the school part's follow-ups: the writers by value,
+the associations per version, and the adjusted term.
+
+<<functions>>=
+def zoom_followup_tables(df, out):
+    """Write the online follow-up tables and return the summary
+    lines."""
+    wrote = df[df["pass"].notna()]
+    earlier = [name for name, _, _ in ZOOM_PREDICTORS]
+    identical = {}
+    for name, _, _ in ZOOM_FOLLOWUP:
+        same = identical_predictor(wrote, name, earlier)
+        if same:
+            identical[name] = same
+        earlier.append(name)
+    names = printed_two_valued(wrote, ZOOM_PREDICTORS) + [
+        name for name in printed_two_valued(wrote, ZOOM_FOLLOWUP)
+        if name not in identical]
+    checks = nested_checks(df, names)
+    withhold = {c["later"] for c in checks if c["withhold"]}
+    blocked = {c["later"] for c in checks if c["block"]}
+    results, main = zoom_followup_results(df, withhold, identical)
+    group_rows = []
+    for name, _, _ in ZOOM_FOLLOWUP:
+        group_rows += value_rows(wrote, name, name in blocked)
+    note = ("Post hoc, outside every family (\\cref{sec:zoom-followup});"
+            " seen online is not attendance.")
+    write_table(
+        os.path.join(out, "zoom-followup-groups.tex"),
+        "The writers by the online follow-up predictors.  " + note,
+        "tab:patterns-zoom-followup-groups", ["Predictor", "Value",
+                                              "Writers"], group_rows[:-1])
+    lines = ["", "### Post hoc follow-ups of the online part (2026-12-02;"
+             " outside every family)", ""]
+    lines += [f"- Nested as graded: {c['within']} within"
+              f" {c['pair'][0] if c['within'] == c['pair'][1] else c['pair'][1]};"
+              + (f" the pass side of {c['later']} is withheld"
+                 if c["withhold"] else " nothing withheld")
+              for c in checks]
+    for suffix, label in VERSIONS.items():
+        rows = followup_rows(results, suffix, identical)
+        write_table(
+            os.path.join(out, f"zoom-followup-{CONTRAST_FILES[suffix]}.tex"),
+            f"The online follow-up predictors against the exam outcome"
+            f" ({label}): against passing the risk difference, against"
+            f" the number right Spearman's correlation, each with its"
+            f" 95\\,\\% bootstrap interval and whether $p$ is below 0.05;"
+            f" no $q$-value.  " + note,
+            f"tab:patterns-zoom-followup{suffix}",
+            ["Predictor", "$n$", "Pass: effect [CI] $p$",
+             "Right: effect [CI] $p$", ""],
+            rows, columns="lllll")
+        lines += [followup_line(label, name, results, identical)
+                  for name, _, _ in ZOOM_FOLLOWUP]
+    model_rows = []
+    for suffix, label in VERSIONS.items():
+        fit = zoom_adjusted(df, suffix, main)
+        logit, ols = fit["logit"], fit["ols"]
+        if "online_late" in fit["withheld"] or logit is None:
+            odds = "withheld" if logit is not None else tex_escape(fit["note"])
+        else:
+            low, high = np.exp(logit.conf_int().loc["online_late"])
+            odds = (f"{number(math.exp(logit.params['online_late']), 1)}"
+                    f" [{number(low, 1)}, {number(high, 1)}]"
+                    f" {q_mark(logit.pvalues['online_late'])}")
+        low, high = ols.conf_int().loc["online_late"]
+        linear = (f"{number(ols.params['online_late'])}"
+                  f" [{number(low)}, {number(high)}]"
+                  f" {q_mark(ols.pvalues['online_late'])}")
+        epv = "yes" if fit["epv_ok"] else "no"
+        model_rows.append([label, bucket(fit["n"], fit["wrote"]), odds,
+                           linear, epv])
+        lines.append(f"- {label}, online_late adjusted for engagement:"
+                     f" odds ratio {plain(odds)}; coefficient"
+                     f" {plain(linear)}; events per term at least ten:"
+                     f" {epv}")
+    write_table(
+        os.path.join(out, "zoom-followup-models.tex"),
+        "The primary online predictor adjusted for labs passed,"
+        " practice-exam attempts and page views, on complete cases among"
+        " the writers ($n$ as a block of five): its odds ratio for"
+        " passing (to one decimal) and its coefficient for the number"
+        " right, with 95\\,\\% intervals and whether $p$ is below 0.05;"
+        " whether the smaller of the passers and the failers is at least"
+        " ten per term.  " + note,
+        "tab:patterns-zoom-followup-models",
+        ["Version", "$n$", "Odds ratio", "Coefficient", "EPV $\\geq 10$"],
+        model_rows, columns="lrlll")
+    return "\n".join(lines) + "\n"
+@
+
+The guard for nested predictors as graded is checked on invented
+groups: a difference group of three withholds the later predictor's
+pass side and blocks its group sizes; one of ten with five passers and
+five failers withholds nothing; one of ten with four failers withholds
+but does not block; and an equal pair is not a nested pair.
+The nested rule continues over the follow-ups: while a planned nested
+predictor prints its pass side with question~20 credited, no
+follow-up does; else only the first follow-up that its own check
+allows.
+The follow-ups are checked end to end on an invented cohort: each
+table is a file of its own; a follow-up equal to an earlier predictor
+among the writers is printed as identical; a predictor with a value
+under ten writers is not tested; with question~20 credited a
+follow-up's pass side is withheld while a planned nested predictor
+prints its own; the odds ratio has one decimal; no $q$-value and no
+login is printed.
+
+<<test functions>>=
+def test_nested_predictors_as_graded(monkeypatch):
+  passed = [1.0, 0.0] * 31
+  df = pd.DataFrame({"pass": passed, "pass_q20": passed,
+                     "late": [1.0] * 31 + [0.0] * 31})
+  df["small"] = [1.0] * (31 - 3) + [0.0] * (31 + 3)
+  df["large"] = [1.0] * 21 + [0.0] * (len(passed) - 21)
+  df["same"] = df["late"]
+  checks = {c["pair"]: c for c in nested_checks(
+    df, ["late", "small", "large", "same"])}
+  assert checks[("late", "small")]["within"] == "small"
+  assert checks[("late", "small")]["withhold"]
+  assert checks[("late", "small")]["block"]
+  assert not checks[("late", "large")]["withhold"]
+  assert not checks[("late", "large")]["block"]
+  assert ("late", "same") not in checks
+  df["skew"] = [1.0] * 21 + [0.0] * (len(passed) - 21)
+  df.loc[21:30, "pass"] = 1.0
+  df.loc[21:21 + 3, "pass"] = 0.0
+  check = [c for c in nested_checks(df, ["late", "skew"])][0]
+  assert check["withhold"] and not check["block"]
+  monkeypatch.setitem(ZOOM_VALUES, "small", ["not seen", "seen"])
+  rows = value_rows(df[df["pass"].notna()], "small", True)
+  assert all("--" in row[2] for row in rows[:2])
+
+
+def test_the_nested_rule_continues_over_the_follow_ups():
+  def printable_result():
+    return {"withheld": False, "hidden_pass": False}
+  main = {"online_late": {"withheld": False, "hidden_pass": True},
+          "online_ever": printable_result()}
+  followups = {name: printable_result() for name, _, _ in ZOOM_FOLLOWUP}
+  continue_nested(main, followups)
+  assert all(statistic_withheld(r, "pass") for r in followups.values())
+  main["online_ever"]["hidden_pass"] = True
+  followups = {name: printable_result() for name, _, _ in ZOOM_FOLLOWUP}
+  continue_nested(main, followups)
+  assert [statistic_withheld(followups[name], "pass")
+          for name, _, _ in ZOOM_FOLLOWUP] == [False, True, True]
+
+
+def test_zoom_followups_end_to_end(tmp_path, monkeypatch):
+  monkeypatch.setattr(exam_patterns, "BOOTSTRAP", 50)
+  n = 90
+  rng = np.random.default_rng(13)
+  graded = [1.0, 0.0] * 38 + [None] * 14
+  credited = [1.0, 1.0] * 7 + [1.0, 0.0] * 31 + [None] * 14
+  df = pd.DataFrame({"login": [f"stu{i:03d}" for i in range(n)],
+                     "pass": graded, "pass_q20": credited})
+  df["total_right"] = df["pass"] * 10 + 5
+  df["total_right_q20"] = df["pass_q20"] * 10 + 5
+  df["online_ever"] = rng.integers(0, 2, n).astype(float)
+  df["online_late"] = df["online_ever"] * rng.integers(0, 2, n)
+  df["lectures_online"] = df["online_ever"] * rng.integers(1, 3, n)
+  df["online_late_no24"] = df["online_late"]
+  df.loc[df.index[df["online_late"] == 1][:3], "online_late_no24"] = 0.0
+  df["online_lecture"] = df["online_ever"]
+  df["online_ovning"] = [1.0] * 84 + [0.0] * 6
+  df["labs_done"] = rng.integers(0, 8, n).astype(float)
+  df["practice_attempts"] = rng.integers(0, 6, n).astype(float)
+  df["page_views"] = rng.integers(40, 400, n).astype(float)
+  text = zoom_followup_tables(df, str(tmp_path))
+  for name in ("groups", "graded", "q20", "models"):
+    table = (tmp_path / f"zoom-followup-{name}.tex").read_text()
+    assert table.count("\\begin{table}") == 1
+  graded_table = (tmp_path / "zoom-followup-graded.tex").read_text()
+  assert "identical to online\\_ever" in graded_table
+  no24 = [line for line in graded_table.splitlines()
+          if line.strip().startswith("online\\_late\\_no24")][0]
+  assert no24.split("&")[2].strip().startswith("--- [---, ---]")
+  groups = (tmp_path / "zoom-followup-groups.tex").read_text()
+  assert re.search(r"online\\_late\\_no24 & seen & \d+--\d+", groups)
+  assert "Nested as graded: online_late_no24 within online_late; the pass"\
+    " side of online_late_no24 is withheld" in text
+  assert "online\\_ovning & not tested" in graded_table
+  assert "no $q$-value" in graded_table
+  assert not re.search(r"\bq [<0-9n]", text) and "\\geq" not in text
+  results, main = zoom_followup_results(df)
+  if any(not statistic_withheld(r, "pass") for r in main.values()):
+    for result in results["_q20"].values():
+      assert statistic_withheld(result, "pass")
+  models = (tmp_path / "zoom-followup-models.tex").read_text()
+  for line in models.split("\\midrule")[1].splitlines():
+    if "&" in line:
+      cells = [c.strip() for c in line.rstrip(" \\").split("&")]
+      assert "--" in cells[1]
+      assert cells[2] == "withheld" or re.match(
+        r"\d+\.\d \[\d+\.\d, \d+\.\d\] ", cells[2])
+  q20_row = [line for line in models.splitlines()
+             if line.strip().startswith("question 20")][0]
+  if statistic_withheld(main["online_late"], "pass"):
+    assert q20_row.split("&")[2].strip() == "withheld"
+  assert "### Post hoc follow-ups of the online part" in text
+  assert "stu0" not in text + graded_table + models
 @
 
 \section{The command line}
