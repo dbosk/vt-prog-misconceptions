@@ -107,6 +107,19 @@ used as a predictor.
 Added on 1 December 2026: the report's author decided that day that
 question~20 stands as graded, credited to no one, so the outcomes as
 graded are the final grades.
+
+Added on 2 December 2026: by the report's author's decision of that
+day, the outcome \enquote{as graded} is the original grading of the
+sitting of 26 November, as frozen in the data directory from the fetch
+of 27 November (\cref{sec:frozen-grading}); a regrade entered in
+Canvas on 2 December is not part of any outcome, and the analysis is
+not rerun for it.
+\enquote{With question~20 credited} stays a sensitivity version,
+although the author has decided not to credit it.
+Two descriptions that spoke of final grades were corrected in place
+the same day: the reading of the two versions together
+(\cref{sec:versions}) and the frozen running totals
+(\cref{sec:frozen-totals}) now speak of the original grading.
 The rule fixed here stays: a conclusion is stated only if it also
 holds with question~20 credited (\cref{sec:fixed-analysis}).
 
@@ -1552,6 +1565,7 @@ import json
 import math
 import os
 import random
+import shutil
 
 import numpy as np
 import pandas as pd
@@ -2277,8 +2291,7 @@ the two fetches, and what they held at 13:00 was never read
 The earliest fetch of which a copy is kept is the one of 23:34, so its
 two files are kept in the data directory as frozen copies, and
 [[derive]] reads them in place of the fetched files on every run.
-A later fetch, such as the one the final grades will need, then
-cannot move these measures, which are the counts as of that fetch.
+A later fetch then cannot move these measures, which are the counts as of that fetch.
 If a fetched file exists but its frozen copy is missing, [[derive]]
 stops rather than fall back on the fetched rows: a silent fallback
 would mix later activity into a rerun that looks like every other.
@@ -2342,7 +2355,7 @@ def test_frozen_running_totals_win(tmp_path):
   frozen.mkdir()
   for name, rows in running_totals(40, "notes").items():
     write_rows(frozen / FROZEN_NAMES[name], rows, RAW_FILES[name])
-  (row,) = derive(tmp_path)
+  (row,) = derive_invented(tmp_path)
   assert (row["page_views"], row["participations"]) == (40, 4)
   assert (row["notes_opened"], row["videos_opened"]) == (1, 0)
 
@@ -2359,7 +2372,174 @@ def test_a_missing_frozen_copy_stops_derive(tmp_path, missing,
     if name != missing:
       write_rows(frozen / FROZEN_NAMES[name], rows, RAW_FILES[name])
   with pytest.raises(SystemExit, match=FROZEN_NAMES[missing]):
+    derive_invented(tmp_path)
+@
+
+\subsection{The exam grading frozen}
+\label{sec:frozen-grading}
+
+The outcomes are the original grading of the sitting of 26 November
+(\cref{sec:outcomes}), and Canvas can change after it: a regrade
+entered later would come back with the next fetch, silently, and move
+the outcomes of a rerun that looks like every other.
+Two designs prevent that.
+One fetches the exam all the same and takes each attempt's score as
+first graded, from the submission history, stopping if a grading is
+dated after a cut-off; it would need the grading history of every
+question of every attempt, which the exam table that the fetcher
+reads ([[answer_table]]) does not carry.
+The other, chosen here because it needs nothing that is not already
+at hand, keeps the exam as fetched on 27 November, the first fetch
+after the sitting and before any regrade, as a frozen copy in the data
+directory, and [[derive]] and [[analyse]] read the exam from it on
+every run, however recent the fetch of everything else.
+Its digest, like the other private inputs', is fixed here, so a frozen
+copy that changed stops the stage; and so does a missing frozen copy,
+whatever was fetched, since without it there is no outcome, and a
+consenting student in the fetched exam who is not in the frozen one,
+since that student's outcome would otherwise come from a later grading
+or be lost.
+The counts over all students that the fetcher keeps beside the exam
+rows (how many wrote and passed) are frozen in the same way.
+
+<<constants>>=
+FROZEN_EXAM = {
+    "exam": os.path.join("raw", "frozen", "exam-2026-11-27.csv"),
+    "exam-check": os.path.join("raw", "frozen",
+                               "exam-check-2026-11-27.json"),
+}
+FROZEN_EXAM_DIGESTS = {
+    "exam": ("90ed9ba7aad68bcfc7706c7b686ed322"
+             "e060f170d6a97eda816696e33ce8b43f"),
+    "exam-check": ("107aafb89cff91a76292ccf8818415df"
+                   "8fb2cc5e0d5ee712f477babf91ce6a8b"),
+}
+FETCHED_EXAM = {"exam": os.path.join("raw", "exam.csv"),
+                "exam-check": os.path.join("raw", "exam-check.json")}
+<<functions>>=
+def frozen_exam_path(data, name, digests):
+    """Return the path of the frozen copy of `name` (exam or
+    exam-check); stop if it is missing, whatever was fetched, or if
+    its digest is not that of `digests`."""
+    path = os.path.join(data, FROZEN_EXAM[name])
+    if not os.path.exists(path):
+        sys.exit(f"no frozen copy of the original grading at"
+                 f" {FROZEN_EXAM[name]}; stopping")
+    with open(path, "rb") as frozen:
+        if hashlib.sha256(frozen.read()).hexdigest() != digests[name]:
+            sys.exit(f"{FROZEN_EXAM[name]} is not the frozen original"
+                     f" grading; stopping")
+    return path
+
+
+def frozen_exam_rows(data, consent, digests):
+    """Return the exam rows of the consenting students from the frozen
+    original grading, stopping where a consenting student in the
+    fetched exam is not in it."""
+    path = frozen_exam_path(data, "exam", digests)
+    rows = [row for row in read_rows(path) if row["login"] in consent]
+    frozen = {row["login"] for row in rows}
+    fetched = {row["login"] for row in read_raw(data, "exam")
+               if row["login"] in consent}
+    if fetched - frozen:
+        sys.exit(f"{len(fetched - frozen)} consenting students in the"
+                 f" fetched exam are not in the frozen original grading;"
+                 f" stopping")
+    return rows
+
+
+def exam_check(data, digests):
+    """Return the counts over all students of the frozen original
+    grading."""
+    path = frozen_exam_path(data, "exam-check", digests)
+    with open(path) as infile:
+        return json.load(infile)
+@
+
+The guard is checked on invented files: a fetched exam that a later
+regrade changed does not move the outcome, which comes from the frozen
+copy; a frozen copy whose digest is not the fixed one, a missing
+frozen copy (with or without a fetched one), and a consenting student
+in the fetched exam but not in the frozen one each stop the stage with
+a message naming the file; and the counts over all students come from
+the frozen copy even when every fetched count has changed.
+
+<<test functions>>=
+def freeze_invented_exam(data):
+  """Copy the invented fetched exam files to their frozen places, the
+  counts over all students computed from the invented exam where none
+  was fetched, and return their digests, as the frozen original
+  grading."""
+  data = str(data)
+  check = os.path.join(data, FETCHED_EXAM["exam-check"])
+  if not os.path.exists(check):
+    outcomes = [exam_outcomes({p: int(row[f"q{p}"])
+                               for p in range(1, QUESTIONS + 1)})
+                for row in read_raw(data, "exam")]
+    os.makedirs(os.path.dirname(check), exist_ok=True)
+    with open(check, "w") as out:
+      json.dump({"wrote": len(outcomes),
+                 "passed": sum(o["pass"] for o in outcomes),
+                 "passed_q20": sum(o["pass_q20"] for o in outcomes)}, out)
+  digests = {}
+  for name in FROZEN_EXAM:
+    fetched = os.path.join(data, FETCHED_EXAM[name])
+    if os.path.exists(fetched):
+      frozen = os.path.join(data, FROZEN_EXAM[name])
+      os.makedirs(os.path.dirname(frozen), exist_ok=True)
+      shutil.copyfile(fetched, frozen)
+      with open(frozen, "rb") as copy:
+        digests[name] = hashlib.sha256(copy.read()).hexdigest()
+  return digests
+
+
+def derive_invented(data):
+  """Derive from invented raw files, their exam frozen as fetched."""
+  return derive(data, freeze_invented_exam(data))
+
+
+def test_a_later_regrade_does_not_move_the_outcome(tmp_path):
+  synthetic_raw(tmp_path, ["stu001", "stu002"], ["stu001", "stu002"])
+  digests = freeze_invented_exam(tmp_path)
+  regraded = read_rows(tmp_path / "raw" / "exam.csv")
+  regraded[0]["q1"] = 0
+  write_raw(tmp_path, "exam", regraded)
+  rows = derive(tmp_path, digests)
+  assert rows[0]["total_right"] == 21
+  with pytest.raises(SystemExit, match="not the frozen original"):
+    derive(tmp_path, digests | {"exam": "0" * 64})
+  regraded.append({"login": "stu003"} | {k: v for k, v in regraded[1].items()
+                                         if k != "login"})
+  write_raw(tmp_path, "exam", regraded)
+  write_raw(tmp_path, "consent", [{"login": s}
+                                  for s in ("stu001", "stu002", "stu003")])
+  with pytest.raises(SystemExit, match="1 consenting students"):
+    derive(tmp_path, digests)
+  os.remove(tmp_path / FROZEN_EXAM["exam"])
+  with pytest.raises(SystemExit, match="no frozen copy"):
+    derive(tmp_path, digests)
+
+
+def test_a_missing_frozen_grading_stops(tmp_path):
+  synthetic_raw(tmp_path, ["stu001"], ["stu001"])
+  os.remove(tmp_path / "raw" / "exam.csv")
+  with pytest.raises(SystemExit, match="exam-2026-11-27.csv"):
     derive(tmp_path)
+  with pytest.raises(SystemExit, match="exam-check-2026-11-27.json"):
+    exam_check(str(tmp_path), FROZEN_EXAM_DIGESTS)
+
+
+def test_the_counts_come_from_the_frozen_grading(tmp_path):
+  (tmp_path / "raw").mkdir()
+  (tmp_path / "raw" / "exam-check.json").write_text(
+    json.dumps({"wrote": 31, "passed": 13, "passed_q20": 14}))
+  digests = freeze_invented_exam(tmp_path)
+  (tmp_path / "raw" / "exam-check.json").write_text(
+    json.dumps({"wrote": 34, "passed": 11, "passed_q20": 12}))
+  assert exam_check(str(tmp_path), digests) == {
+    "wrote": 31, "passed": 13, "passed_q20": 14}
+  with pytest.raises(SystemExit, match="not the frozen original"):
+    exam_check(str(tmp_path), {"exam-check": "0" * 64})
 @
 
 \subsection{Assembling the table}
@@ -2394,7 +2574,7 @@ def read_raw(data, name):
     return read_rows(path) if os.path.exists(path) else []
 
 
-def derive(data):
+def derive(data, exam_digests=FROZEN_EXAM_DIGESTS):
     """Write analysis.csv: one row per consenting student."""
     consent = {row["login"] for row in read_raw(data, "consent")}
     raw = {name: [row for row in read_raw(data, name)
@@ -2402,6 +2582,8 @@ def derive(data):
            for name in RAW_FILES if name not in ("consent", "assignments")}
     for name in FROZEN_TOTALS:
         raw[name] = frozen_totals(data, name, consent)
+    raw["exam"] = frozen_exam_rows(data, consent, exam_digests)
+    frozen_exam_path(data, "exam-check", exam_digests)
     assignments = read_raw(data, "assignments")
     due = {a["instrument"]: a["due_at"] for a in assignments}
     points = {a["instrument"]: a["points_possible"] for a in assignments}
@@ -2501,16 +2683,16 @@ def synthetic_raw(data, logins, consenting):
 def test_a_non_consenter_is_dropped(tmp_path):
   synthetic_raw(tmp_path, ["stu001", "stu002", "stu003"],
                 ["stu001", "stu002"])
-  derive(tmp_path)
+  derive_invented(tmp_path)
   logins = [r["login"] for r in read_rows(tmp_path / "analysis.csv")]
   assert logins == ["stu001", "stu002"]
 
 
 def test_a_withdrawn_consent_disappears_on_rerun(tmp_path):
   synthetic_raw(tmp_path, ["stu001", "stu002"], ["stu001", "stu002"])
-  derive(tmp_path)
+  derive_invented(tmp_path)
   write_raw(tmp_path, "consent", [{"login": "stu001"}])
-  derive(tmp_path)
+  derive_invented(tmp_path)
   text = (tmp_path / "analysis.csv").read_text()
   assert "stu001" in text and "stu002" not in text
 @
@@ -2921,13 +3103,14 @@ The number with a quiz in the failed group as graded minus the same
 number with question~20 credited, for instance, is the number of the
 changed writers who took the quiz.
 
-The outcome as graded is the final grade (\cref{sec:outcomes}), so
+The outcome as graded is the original grading of the sitting
+(\cref{sec:outcomes,sec:frozen-grading}), so
 the tables as graded stay as the rules above print them, and the
 version with question~20 credited is printed only as far as it cannot
 be subtracted from them.
 The alternative, to coarsen both versions alike, would hide numbers of
-the final outcome to protect the version that is only compared with
-it.
+the outcome as graded to protect the version that is only compared
+with it.
 A predictor is \emph{version-sensitive} when, among the writers who
 changed group, the students with each of its values (1, 0 or none
 for a two-valued predictor; with or without it otherwise) include a
@@ -5103,12 +5286,11 @@ def load_analysis(data):
     return df
 
 
-def analyse(data):
+def analyse(data, exam_digests=FROZEN_EXAM_DIGESTS):
     """Write the aggregate tables and results.md into data/out."""
     df = load_analysis(data)
     out = os.path.join(data, "out")
-    with open(os.path.join(data, "raw", "exam-check.json")) as infile:
-        check = json.load(infile)
+    check = exam_check(data, exam_digests)
     flow = flow_table(df, check, out)
     instruments = instrument_table(df, out)
     labs = lab_history_table(df, out)
@@ -5181,7 +5363,7 @@ def test_analyse_end_to_end_without_logins(tmp_path, monkeypatch):
   (tmp_path / "out").mkdir()
   (tmp_path / "raw" / "exam-check.json").write_text(json.dumps(
     {"wrote": 60, "passed": 30, "passed_q20": 35, "enrolled": 70}))
-  analyse(tmp_path)
+  analyse(tmp_path, freeze_invented_exam(tmp_path))
   outputs = sorted(p.name for p in (tmp_path / "out").iterdir())
   assert "results.md" in outputs and "bivariate_graded.tex" in outputs
   assert "models.tex" in outputs and "within.tex" in outputs
@@ -5311,7 +5493,7 @@ def test_no_rest_can_be_worked_out_across_tables(tmp_path, monkeypatch):
   (tmp_path / "out").mkdir()
   (tmp_path / "raw" / "exam-check.json").write_text(json.dumps(
     {"wrote": 50, "passed": 25, "passed_q20": 25, "enrolled": 60}))
-  analyse(tmp_path)
+  analyse(tmp_path, freeze_invented_exam(tmp_path))
   out = tmp_path / "out"
   have_all = allowed(row_cells(out / "instruments.tex",
                                "Debugging pre-quiz")[1], n)
@@ -5728,19 +5910,19 @@ def test_a_missing_snapshot_stops_derive(tmp_path):
   write_raw(tmp_path, "feed", [{"login": "stu001", "room": "prgi26",
                                 "part": "lab", "grade": "P",
                                 "graded_at": BEFORE}])
-  with pytest.raises(SystemExit):
-    derive(tmp_path)
+  with pytest.raises(SystemExit, match="no frozen snapshot"):
+    derive_invented(tmp_path)
   frozen = tmp_path / "raw" / "frozen"
-  frozen.mkdir()
+  frozen.mkdir(exist_ok=True)
   write_rows(frozen / "terminal-2026-11-26.csv",
              [{"login": "stu001", "room": "prgi26", "part": "lab",
                "grade": "P", "graded_at": BEFORE}],
              RAW_FILES["terminal"])
-  rows = derive(tmp_path)
+  rows = derive_invented(tmp_path)
   assert rows[0]["terminal_lab_done"] == 1
   write_rows(frozen / "terminal-2026-11-26.csv", [], RAW_FILES["terminal"])
   with pytest.raises(SystemExit):
-    derive(tmp_path)
+    derive_invented(tmp_path)
 
 
 def test_snapshot_disagreements_are_counted():
@@ -9219,7 +9401,7 @@ def test_a_changed_register_stops_derive(tmp_path):
 
 def test_derive_adds_the_school_variables_only_with_the_sheet(tmp_path):
   synthetic_raw(tmp_path, ["stu001", "stu002"], ["stu001", "stu002"])
-  assert "school_gym" not in derive(tmp_path)[0]
+  assert "school_gym" not in derive_invented(tmp_path)[0]
   assert not add_school_variables(tmp_path, [{"login": "stu001"}])
 @
 
