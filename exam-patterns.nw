@@ -6063,6 +6063,125 @@ four, in which case they are left out.
 Single schools are counted only on units the strict tier or the exact
 name resolved within the municipality the student named.
 
+\subsection{The coder's verification, fixed before the rerun (2 December 2026)}
+\label{sec:schools-verified}
+
+This subsection supersedes the primary resolution of
+\cref{sec:schools-revised}: from 2 December 2026 the analysis rests on
+the school coding that the human coder of the sibling study, the
+report's author, has verified.
+It is fixed, and committed, before the verified coding is joined with
+any outcome.
+It is the follow-up that \cref{sec:schools-revised} lists as not run,
+a rerun after the coder's verification, decided by the author on
+2 December 2026.
+
+\paragraph{How the coding came about}
+On 1 December 2026 an agent without access to any outcome proposed a
+register school for each distinct school answer of the sheet: the
+tiers' matches to a single school, and 47 rows judged by hand.
+On 2 December 2026 the author verified 382 of the 413 distinct
+answers in a first pass and decided the rest, so that all 413 are
+verified and every answered stage has a type:
+an answer naming several schools of one type takes that type (8 rows;
+the analysis lead applied the same rule to 9 more rows, where one name
+has several candidate schools of one type);
+an answer naming several schools of different types is coded mixed
+(7 rows);
+an answer naming a school abroad is coded other, also where it names
+a Swedish school beside it (fewer than five answers name both);
+and for fewer than five rows the registers could not settle the
+school, and the coder coded them from their own reading or knowledge
+of the school; where no register school could be named, the type is
+the coder's statement, not the register's.
+The author did this after seeing the tiered result of 1 December (the
+gymnasium association), and the analysis lead, the implementing agent
+and the reviewer know that result too; but the coding was done on a
+table of school names that holds no student and no outcome.
+Against the validated rule resolution (\cref{sec:resolver}) the
+verified coding agrees on 414 of the 480 student-stages of the
+consenting students in the sheet, differs on one (a rule match the
+hand-check had judged wrong), resolves 45 that the rule left open,
+and loses none; the remaining 20 are blank answers in both.
+
+The coding is a private, local git repository in the data directory,
+never published, at its commit aec025d.
+Its program writes [[schools/schools-coded.csv]]: one row per
+consenting student in the sheet and, per stage, the huvudman as
+verified (kommunal, enskild, mixed, other or empty) and whether the
+row was verified, beside the register school it names, if any.
+The register school's name is read only into a pseudonymous code,
+never into a variable, a table or the text.
+
+\paragraph{The primary resolution and the predictors}
+The verified coding is the primary resolution.
+The tiered resolution of 1 December becomes a sensitivity resolution,
+beside the three it already had (T1 alone, T1 and T2, every accepted
+tier).
+\begin{description}
+\item[ [[gym_independent]] ] 1 if the gymnasium stage is enskild, 0 if
+  kommunal; mixed, other and empty are missing.
+\item[ [[grund_independent]] ] 1 if any of the three grundskola stages
+  is enskild or mixed; else 0 if at least one of them is kommunal;
+  else missing.
+  A stage coded mixed names an independent school among others, so it
+  counts as independent here, where the predictor asks whether any
+  independent school was attended; at the gymnasium, where it asks
+  which kind the one school was, mixed cannot answer and is missing.
+\item[ [[programme]], [[basar]] ] Unchanged.
+\end{description}
+In the sensitivity resolutions the predictors keep their definitions
+of \cref{sec:schools}.
+
+\paragraph{What is tested}
+Unchanged from \cref{sec:schools-revised}: the third family is the
+four contrasts against passing and against the number of questions
+right, in both outcome versions, with $q$-values printed only as
+marks; a contrast is tested only with ten writers in each group; the
+sensitivity resolutions, now four, print coarse verdicts only, outside
+the family.
+
+\paragraph{Single schools}
+A school is a verified row naming exactly one register school; a row
+naming several schools, or none (abroad, or a type the coder states),
+gives no school.
+Writers are counted per school on those rows only, and a single
+school's outcome is printed only if its pass and its fail cell both
+hold five or more in both outcome versions.
+The schools are kept as pseudonymous codes in the data directory.
+The caveat that the pseudonymous codes are approximate
+(\cref{sec:schools-revised}) then concerns the sensitivity
+resolutions only.
+
+\paragraph{The guards}
+A digest of [[schools/schools-coded.csv]] is tracked in this file (the
+digest of a private file discloses nothing of it); the derive stage
+stops when the file is missing or its digest differs, and when a stage
+with a type is not marked verified.
+The guards of the rule resolution (\cref{sec:resolver}) stay, since
+the sensitivity rows need that resolution.
+
+\paragraph{The stage table}
+The table of stages prints the verified coding: municipal,
+independent, mixed, other, and no type or no answer, among the
+writers, with the usual suppression (a count of one to four hidden,
+and where needed the next smallest cell of the row too).
+Mixed is small, so its cell is expected to be hidden, with a
+complementary one.
+The stage's total and other tables' sums of its cells are printed too
+(at the gymnasium the contrast's $n$, municipal and independent
+together, and the count of writers without the predictor); if the
+suppression would still let a hidden cell follow from them, one more
+cell of that sum is hidden, and the text says so, or the stage stops
+when no cell is left to hide.
+Mixed is not merged into independent in print: at the gymnasium the
+merged cell, less the independent count that the contrast's $n$ less
+the municipal cell gives, would be the mixed count.
+
+\paragraph{Later changes}
+If the author changes a coding decision later, that is a new, dated
+rerun with its own commit, not a correction of this one.
+
 \subsection{The tiered resolver}
 \label{sec:resolver}
 
