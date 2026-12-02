@@ -11022,6 +11022,78 @@ itself go with diligence; and identification rose over the term, so
 The analyses the reviewer suggested and that are not run are listed in
 the summary's limits.
 
+\subsection{Post hoc follow-ups of the online part (planned 2 December 2026)}
+\label{sec:zoom-followup}
+
+On 2 December 2026 the author chose three of the analyses that the
+reviewer had listed as not run for this part.
+They are post hoc: fixed here after every result of this part was
+known, outside every family of $q$-values (none is printed for them),
+labelled as post hoc wherever they are printed, and none of them
+replaces a planned figure.
+This subsection fixes them before any is computed.
+
+\paragraph{The primary without the last lecture}
+[[online_late_no24]]: 1 if the student was seen online (by e-mail or
+name) at a lecture or an övning from 26 October on, the lecture of
+24 November left out, else 0; the preparing agent added the count for
+it to the per-student file ([[n_late_no24_en]]) at the private
+repository's commit 6018294, with every earlier column unchanged.
+It asks whether the primary predictor's association rests on that one
+lecture, two days before the exam.
+
+\paragraph{Lectures and övningar apart}
+[[online_lecture]]: 1 if the student was seen online at one lecture or
+more, over the whole course, else 0; [[online_ovning]]: the same for
+the övningar.
+Each is a two-valued predictor; a predictor with fewer than ten
+writers at a value is not tested, which may leave the övningar
+untested.
+
+\paragraph{The primary adjusted for engagement}
+A logistic model of passing and a linear model of the number of
+questions right, in both versions, on the complete cases among the
+writers, with [[online_late]] and three measures of engagement that
+the study already has: [[labs_done]], the labs passed;
+[[practice_attempts]], the answered attempts at the practice exams;
+and [[page_views]], the course's page views in Canvas as fetched on
+26 November at 23:34.
+They are chosen, one for each kind, as the measures of the work the
+course asks for (the labs), of preparing for the exam (the practice
+exams) and of using the course's material online, which being seen in
+Zoom might otherwise stand in for; the analysis lead suggested them,
+and no other set is tried.
+The page views include any activity after the exam opened at 13:00 on
+26 November, as in the other parts.
+The models are fitted as the fixed models are, the continuous terms
+standardised; only the term of [[online_late]] is printed: the odds
+ratio and its interval to one decimal, the linear coefficient and its
+interval to two, each $p$ as whether it is below 0.05, $n$ as a block
+of five, and whether the smaller of the passers and the failers is at
+least ten per term.
+
+\paragraph{Disclosure}
+The rules of this part apply.
+The two new predictors and [[online_late_no24]] print their writers
+by value among the writers, with the usual suppression, and no count
+among all consenting students is printed anywhere.
+A follow-up predictor that gives every writer the same value as an
+earlier one is printed as identical to it.
+With question~20 credited, the follow-up predictors join the end of
+the list of nested predictors: they are subsets of being seen at all,
+so while [[online_ever]] prints its pass side in both versions theirs
+is withheld; [[online_late]]'s pass side with question~20 credited is
+withheld, so the logistic term of the adjusted model is withheld in
+that version too.
+The small-cell gate and the ten-writers rule apply; the guard of the
+pass figures has nothing to protect, every writer having a value.
+
+\paragraph{Outputs}
+[[zoom-followup-groups.tex]], [[zoom-followup-graded.tex]],
+[[zoom-followup-q20.tex]] and [[zoom-followup-models.tex]], each a file
+of its own, and a subsection of the online section of [[results.md]];
+every other output stays as it is.
+
 \subsection{Deriving the online variables}
 
 The derive stage reads the per-student file of the private repository
