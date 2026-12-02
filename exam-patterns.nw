@@ -6270,9 +6270,10 @@ On the real outputs, with the pass side against question~20 credited
 already withheld for every school contrast, the check leaves the
 grundskola contrast's figures as graded in print, with at least two
 numbers remaining, and withholds the interval against passing as
-graded of the gymnasium contrast (under the threshold of a third) and
-of the basår contrast, each of which would have left a single number;
-their risk differences and coarse verdicts stay.
+graded of the basår contrast, which would have left a single number;
+its risk difference and coarse verdict stay.
+The gymnasium contrast's figures as graded print too, under the
+threshold of a tenth that the author chose (\cref{sec:schools}).
 The withholding preferred to it, a third row of missing writers in the
 small-cell gate, would withhold the whole pass side wherever few lack
 the predictor.
@@ -9558,11 +9559,14 @@ resamples depend on.
   pairs alone; if still fewer than two remain, the whole pass side of
   that version is withheld and only the coarse verdict prints.
 \end{enumerate}
-The threshold [[PIN_SHARE]] is a third, the analysis lead's default of
-2 December 2026, pending the author, who can change it in one line:
-the review measured the gymnasium contrast's two remaining pairs at
-shares in a ratio of about 6.6, which a tenth of the largest share
-accepts and a third does not, and a pair that rare is no protection.
+The threshold [[PIN_SHARE]] is a tenth, by the author's decision of
+2 December 2026 to print the gymnasium contrast's bootstrap interval;
+a third, which the reviewer proposed, would withhold it, and the
+choice is one line.
+The two values that remain for a hidden count need not be equally
+likely to a reader: for the gymnasium contrast one of the two
+remaining pairs reproduces the printed interval about six to seven
+times as often as the other, and both values are under five.
 The orders are drawn with fixed seeds, so the check gives the same
 answer on every run; four hundred orders were found to give the same
 remaining pairs as twice as many on the real outputs.
@@ -9581,7 +9585,7 @@ there is nothing to hide.
 
 <<constants>>=
 PIN_ORDERS = 400
-PIN_SHARE = 1 / 3
+PIN_SHARE = 0.1
 <<functions>>=
 def feasible_pairs(n1, n0, missing, passed, effect, below, p_shown=None):
     """Return the (a, c) passers in the two groups that the printed
@@ -9850,9 +9854,12 @@ def schools_table(df, out):
     )
     singles = single_schools(wrote)
     followups = followup_tables(df, results, out)
+    read = ({("gym_independent", "pass")}
+            if any(line.startswith("Reading") for line in followups)
+            else set())
     return school_summary(stage_rows, item_rows, results, sizes,
                           verdicts, missing, singles, absent, pinned,
-                          school_readings(df, results)) + "\n".join(
+                          school_readings(df, results, read)) + "\n".join(
                               followups) + "\n"
 @
 
@@ -9868,17 +9875,23 @@ nearest zero nearer to it, that is less certain.
 The tiered resolution covers largely the same students and was seen
 before the coding was done, so agreement with it is no replication,
 and the summary says so.
+Where the post hoc follow-ups read an association
+([[followup_reading]]), this reading is left out for it, since the
+follow-ups show more: for the gymnasium contrast against passing, that
+its exact interval reaches zero.
 
 <<functions>>=
-def school_readings(df, results):
+def school_readings(df, results, read=()):
     """Return the summary's reading of each school association that
-    holds in both versions without being robust to multiplicity."""
+    holds in both versions without being robust to multiplicity, but
+    for the (name, kind) pairs in `read`, which the follow-ups read."""
     graded, credited = results[""], results["_q20"]
     lines = []
     for name in graded:
         for kind, outcome in (("pass", "passing"),
                               ("total", "the number of questions right")):
-            if (statistic_withheld(graded[name], kind)
+            if ((name, kind) in read
+                    or statistic_withheld(graded[name], kind)
                     or (kind == "pass"
                         and graded[name].get("interval_withheld"))
                     or not verdict(graded[name], credited[name],
@@ -10041,8 +10054,8 @@ the writers without the predictor, and the mark that is printed
 instead leaves several, so its figures print in full.
 The bound by the number of writers without the predictor cuts the
 feasible pairs; a pair that matches the interval only in a rare order
-is set aside, also one six or seven times rarer than the best, as at
-the gymnasium; a contrast whose interval would leave a single number
+is set aside, while one six or seven times rarer than the best, as at
+the gymnasium, is kept under the threshold of a tenth; a contrast whose interval would leave a single number
 prints its risk difference with the interval withheld and a coarse
 verdict; and one whose risk difference alone leaves a single number,
 as a perfect separation does, has its whole pass side withheld.
@@ -10113,6 +10126,10 @@ def test_a_tendency_is_read_as_one(monkeypatch):
   results[""]["gym_independent"]["q_pass"] = 0.01
   results["_q20"]["gym_independent"]["q_pass"] = 0.01
   assert school_readings(df, results) == []
+  results[""]["gym_independent"]["q_pass"] = 0.2
+  results["_q20"]["gym_independent"]["q_pass"] = 0.3
+  assert school_readings(df, results) != []
+  assert school_readings(df, results, {("gym_independent", "pass")}) == []
 
 
 def invented_contrast(n1, n0, a, c, missing, passed_missing):
@@ -10137,7 +10154,7 @@ def test_a_rare_interval_match_is_no_protection():
   assert remaining_pairs({(1, 2): 0.5, (3, 4): 0.02, (5, 6): 0.0}) == [
     (1, 2)]
   assert remaining_pairs({}) == []
-  assert remaining_pairs({(1, 2): 0.6, (3, 4): 0.09}) == [(1, 2)]
+  assert remaining_pairs({(1, 2): 0.6, (3, 4): 0.09}) == [(1, 2), (3, 4)]
 
 
 def test_the_bound_on_the_missing_writers_cuts_the_pairs():
@@ -10443,11 +10460,9 @@ Whether the contrast's bootstrap interval is printed at all is still
 the author's choice: the guard keeps a candidate whose share is at
 least a tenth of the largest, the reviewer would ask for a third, and
 under a third the interval would be withheld.
-(After the follow-ups were computed, the analysis lead set the
-threshold to a third as the default pending the author,
-\cref{sec:schools}; the gymnasium contrast's bootstrap interval is
-then withheld as graded, and the exact interval, the same for both
-remaining pairs, prints in its place.)
+(After the follow-ups were computed, the author decided to keep the
+threshold at a tenth and print the bootstrap interval,
+\cref{sec:schools}.)
 The threshold is one named constant ([[PIN_SHARE]]), so the choice is
 a change of one line; the follow-ups print what the guard allows
 under the threshold in force.
@@ -10917,6 +10932,24 @@ seen online} mixes students present in the room, students absent, and
 students online but not identified.
 The övningar of weeks 37--39 were held in two half-class groups.
 
+Three facts come from the author's account of 2 December 2026, added
+after the review; they are recollection, not a record, and none is
+used as data.
+Every row carries an e-mail address from about 10 November because
+the author then began to require authentication to join the Zoom room;
+that is the drift in identification above.
+Students who took part in the room cannot be measured at all; the
+author knows of about six students who attended regularly in the room,
+and of others who came occasionally and may have been online on other
+days.
+Some of the students who attended regularly in the room also joined
+the Zoom room from time to time, among other things to capture the
+slides for notes.
+So \enquote{seen online} also includes students who were sitting in
+the room, and the measure separates being connected to the Zoom room
+for at least ten minutes from not being identifiably connected, not
+online participation from participation in the room.
+
 \subsection{The predictors}
 
 \begin{description}
@@ -10995,7 +11028,9 @@ The derive stage reads the per-student file of the private repository
 only when the data directory holds its [[zoom/]] directory, so that
 the tests and a data directory without it are unaffected; where the
 directory is there, the stage stops if the file is missing, if its
-digest is not the one fixed here for the repository's commit db183d1,
+digest is not the one fixed here for the repository's commit 6018294
+(where the file gained two columns for a post hoc follow-up; the
+columns the planned analysis reads are unchanged, row by row),
 or if a consenting student is not in it, since every consenting
 student must have a value.
 The predictors are computed in both tiers: by e-mail or name, the
@@ -11004,8 +11039,8 @@ sensitivity rows.
 
 <<constants>>=
 ZOOM_FILE = os.path.join("zoom", "per-student.csv")
-ZOOM_DIGEST = ("b68c1a3d43d823d716156fdf1320f0ee"
-               "f3a03d45d551ec5255f5ab08ce4b1543")
+ZOOM_DIGEST = ("f41861dfd951b86c36f43e2b04121575"
+               "1680f22b82d3cf85660e65ddf4f69b4b")
 ZOOM_TIERS = {"en": "", "e": "_e"}
 <<functions>>=
 def zoom_predictors(row, tier):
@@ -11157,8 +11192,17 @@ ZOOM_LIMITS = [
     " students absent and students online but not identified; being"
     " identified needs a KTH login or a full display name, which may"
     " itself go with diligence.",
+    "- By the author's account (2 December 2026; recollection, not"
+    " data): about six students attended regularly in the room and"
+    " cannot be measured, others came occasionally; some regulars also"
+    " joined the Zoom room from time to time, among other things to"
+    " capture the slides for notes; so 'seen' also includes students in"
+    " the room, and the"
+    " measure separates being connected for at least ten minutes from"
+    " not being identifiably connected.",
     "- Identification rose over the course (about two in five rows in"
-    " September, all rows with an e-mail address from 10 November), so"
+    " September, all rows with an e-mail address from 10 November, when"
+    " by the author's account authentication became required), so"
     " the measure is not the same across the course; the late period is"
     " the least affected, and online_ever is mostly an early-term"
     " measure of another kind.",
