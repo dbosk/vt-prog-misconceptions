@@ -711,6 +711,11 @@ prints.
   (\cref{sec:schools-verified}).
   The coding itself was done after the tiered result had been seen,
   but on a table of school names without students or outcomes.
+\item[An addition: online participation] Added on 2 December 2026,
+  after the results of the other three families were known, at the
+  report's author's request (\cref{sec:zoom}); fixed before the measure
+  was joined with any outcome, exploratory, with a fourth family of its
+  own.
 \end{description}
 
 \section{The program as a whole}
@@ -10267,6 +10272,115 @@ def test_schools_table_end_to_end(tmp_path, monkeypatch):
   assert "stu0" not in tex + text
   assert not re.search(r"\bu\d\b", tex + text)
 @
+
+\section{Online participation (added 2 December 2026)}
+\label{sec:zoom}
+
+On 2 December 2026, after the results of the three families above had
+been seen, the report's author asked how taking part in the teaching
+online, in Zoom, relates to passing.
+This section fixes that analysis before any measure of online
+participation is joined with an outcome.
+It was fixed by the analysis lead on 2 December 2026, knowing the
+group sizes among the consenting students and no outcome; the analysis lead and the agent that
+implements this program know the results of the other families, the
+school part included.
+The participants' consent covers their participation in the teaching
+online (the author's decision of 2 December 2026).
+The plan was first committed on 2 December with a source of three
+exports; a fourth export, 24 November to 2 December, arrived the same
+day after that commit and before any join, and this text gives the
+source and its figures with it; the predictors' definitions were not
+changed by it.
+
+\subsection{The source and what it measures}
+
+The measure was prepared by an agent without access to any outcome,
+in a private local repository in the data directory
+([[zoom/]], at its commit db183d1), whose program states its rules.
+It reads four Zoom usage exports, 24 August to 2 December 2026, the
+course schedule and the consent list, and writes, for each consenting
+student, the number of scheduled lectures and övningar the student
+attended in Zoom; nothing on or after the exam's start (26 November,
+13:00) counts.
+A student counts as attending a lecture or an övning when present in
+the meeting for at least ten minutes of the event, the meeting being
+assigned to the event when its time overlaps the scheduled time
+widened by thirty minutes on each side; both thresholds were chosen
+by the preparing agent and are not varied here.
+No analysis of minutes is made.
+All ten Zoom lectures and all sixteen övningar before the exam have
+data.
+
+A participant is identified in two tiers: by a KTH e-mail address
+whose user part is a consenting student's login (\enquote{e-mail}),
+or else by a full display name that is unique among all names seen
+(\enquote{name}).
+Of the 993 participant rows in scheduled teaching, 26.5\,\% are
+matched by e-mail, 6.0\,\% by name, 25.2\,\% are staff or people who
+did not consent, and 42.3\,\% cannot be identified.
+Identification rises over the course: of the rows of lectures and
+övningar, 41\,\% are identified (by e-mail, by name, or as staff or
+not consenting) in September, 74\,\% in October and 88\,\% in
+November, and 29\,\%, 66\,\% and 88\,\% carry an e-mail address;
+from 10 November every row has an e-mail address.
+On the rows that have both an e-mail address and a name, the name
+tier gave no row to the wrong person; how well it resolves names
+typed by guests is not shown.
+
+The teaching was hybrid, and a student in the room is not in Zoom.
+So the measure is \emph{seen online}, not attendance: \enquote{not
+seen online} mixes students present in the room, students absent, and
+students online but not identified.
+The övningar of weeks 37--39 were held in two half-class groups.
+
+\subsection{The predictors}
+
+\begin{description}
+\item[ [[online_late]] ] 1 if the student was seen online at a lecture
+  or an övning from 26 October on (by e-mail or name), else 0.
+  It is the primary predictor, since identification is most complete
+  in that period, so that it is the least distorted by the
+  identification gap.
+\item[ [[online_ever]] ] 1 if the student was seen online at any
+  lecture or övning, else 0.
+\item[ [[lectures_online]] ] the number of lectures at which the
+  student was seen online, as 0, 1 or 2, where 2 stands for two or
+  more; ordinal.
+\end{description}
+Every consenting student has a value, \enquote{not seen} being 0;
+there is no missing group.
+
+\subsection{The analysis}
+
+\begin{description}
+\item[Outcomes and statistics] As for the other predictors
+  (\cref{sec:analysis}): the risk difference with Fisher's exact test
+  for a two-valued predictor and the rank-biserial correlation for the
+  ordinal one against passing, Spearman's correlation against the
+  number of questions right, with percentile bootstrap intervals, in
+  both outcome versions, and only what holds in both is stated.
+\item[A fourth family] The three predictors against the two outcomes
+  form a fourth Benjamini--Hochberg family of their own; $q$-values
+  print only as marks.
+  The part is exploratory and added after the results of the other
+  families were known.
+\item[Disclosure] Every rule of the school part applies: counts of one
+  to four hidden, the small-cell gate, the rules across the two outcome
+  versions, a predictor tested only with ten writers at each of its
+  values, the
+  $p$ against passing of a two-valued predictor printed as a mark, and
+  the guard of the pass figures (\cref{sec:schools}) on every printed
+  pass side.
+\item[Sensitivity] The same three predictors on the e-mail matches
+  alone, printed only as coarse verdicts.
+\item[Guard] A digest of [[zoom/per-student.csv]] is tracked in this
+  file; the derive stage stops when the file is missing or its digest
+  differs.
+\end{description}
+No direction is expected and no cause is claimed: being seen online
+stands for being online and identified, which changed over the course
+for reasons other than the students' participation.
 
 \section{The command line}
 
