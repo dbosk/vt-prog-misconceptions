@@ -5127,10 +5127,11 @@ def analyse(data):
         text += terminal_table(df, out)
     if "school_gym" in df:
         text += schools_table(df, out)
+    followups, not_robust = (zoom_followup_tables(df, out)
+                             if "online_late_no24" in df else ("", False))
     if "online_late" in df:
-        text += zoom_tables(df, out)
-    if "online_late_no24" in df:
-        text += zoom_followup_tables(df, out)
+        text += zoom_tables(df, out, not_robust)
+    text += followups
     with open(os.path.join(out, "results.md"), "w") as outfile:
         outfile.write(text)
     print(f"wrote the tables and results.md to {out}")
@@ -11025,6 +11026,22 @@ itself go with diligence; and identification rose over the term, so
 The analyses the reviewer suggested and that are not run are listed in
 the summary's limits.
 
+After the post hoc follow-ups (\cref{sec:zoom-followup}), chosen
+after the results were known and outside every family, the finding is
+also not robust to the two checks made of it: without the lecture of
+24 November the late-period measure's correlation with the number
+right is smaller and its interval includes zero, and adjusted for
+labs passed, practice-exam attempts and page views its coefficient's
+interval includes zero in both versions.
+Whether the difference between the two correlations is real is not
+tested, and their intervals overlap; the adjusted coefficient is not
+set beside an unadjusted one.
+The follow-up on the övningar is exploratory, one of several looks.
+The pass side of [[online_ever]] as planned is withheld by the guard
+for nested predictors, which was added after the planned results were
+known, for disclosure and not chosen by its value
+(\cref{sec:zoom-followup}).
+
 \subsection{Post hoc follow-ups of the online part (planned 2 December 2026)}
 \label{sec:zoom-followup}
 
@@ -11096,6 +11113,11 @@ pass figures has nothing to protect, every writer having a value.
 [[zoom-followup-q20.tex]] and [[zoom-followup-models.tex]], each a file
 of its own, and a subsection of the online section of [[results.md]];
 every other output stays as it is.
+(Note of 2 December 2026, after the follow-ups were computed: the
+guard for nested predictors below also withholds a planned figure,
+the pass side of [[online_ever]], so the planned online tables change
+in those cells; and the planned summary's headline, limits and the
+list of analyses not run now point at the follow-ups.)
 
 \paragraph{A guard for nested predictors as graded (added 2 December
 2026, before any follow-up was computed)}
@@ -11325,7 +11347,8 @@ ZOOM_LIMITS = [
     " measure of another kind.",
     "- The late period contains the lecture of 24 November, two days"
     " before the exam; attending it may reflect preparing for an exam"
-    " one already expects to manage, so the direction is open.",
+    " one already expects to manage, so the direction is open; the post"
+    " hoc follow-up without that lecture is below.",
     "- The e-mail-only rows are a near-subset of the primary ones, not"
     " an independent check.",
     "- The thresholds (ten minutes, thirty minutes around the scheduled"
@@ -11333,11 +11356,9 @@ ZOOM_LIMITS = [
     " are analysed.",
     "- No direction is expected and no cause is claimed.",
     "- Not run, for the author to decide (suggested by the reviewer):"
-    " online_late without the lecture of 24 November; restricted to 10"
-    " November onwards; lectures and övningar apart; adjusted for the"
-    " engagement measures already in the study; e-mail only within the"
-    " late period; whether being identified by e-mail goes with the"
-    " other engagement measures (no outcomes).",
+    " restricted to 10 November onwards; e-mail only within the late"
+    " period; whether being identified by e-mail goes with the other"
+    " engagement measures (no outcomes).",
 ]
 <<functions>>=
 def zoom_testable(wrote, name):
@@ -11438,7 +11459,7 @@ def one_nested_pass_side(credited):
         credited[name]["hidden_pass"] = True
 
 
-def zoom_tables(df, out):
+def zoom_tables(df, out, not_robust=False):
     """Write the online tables, one file each, and return the summary
     section's text."""
     wrote = df[df["pass"].notna()]
@@ -11513,10 +11534,11 @@ def zoom_tables(df, out):
          for (name, resolution), texts in verdicts.items()],
         columns="llll")
     return zoom_summary(group_rows, results, untested, verdicts,
-                        nesting(wrote))
+                        nesting(wrote), not_robust)
 
 
-def zoom_summary(group_rows, results, untested, verdicts, nested=""):
+def zoom_summary(group_rows, results, untested, verdicts, nested="",
+                 not_robust=False):
     """Return the summary section of the online part; `nested` says
     how the predictors overlap among the writers."""
     lines = ["", "## Addition: online participation (2026-12-02)", "",
@@ -11524,7 +11546,10 @@ def zoom_summary(group_rows, results, untested, verdicts, nested=""):
              " with being seen online in Zoom (by e-mail or name; not"
              " attendance), online_late the primary." + nested
              + "  So the three rows in one family do not confirm one"
-             " another.", "", "Writers by value:"]
+             " another." + ("  The association with the number right is"
+                            " not robust to the two post hoc checks (see"
+                            " the follow-ups)." if not_robust else ""),
+             "", "Writers by value:"]
     lines += [f"- {row[0].replace(chr(92), '')}, {row[1]}: {plain(row[2])}"
               for row in group_rows if row != "midrule"]
     lines += ["", "Associations (fourth family, exploratory):"]
@@ -11686,11 +11711,24 @@ On the real outputs it found [[online_late]] within [[online_ever]],
 [[online_lecture]] is identical to [[online_ever]] among the writers.
 In the first two pairs the difference group has a count of one to
 four (its size, its passers or its failers, in an outcome version), so
-the pass sides of
-[[online_ever]] (a planned predictor, which the reviewer's check by
-hand had passed) and of [[online_late_no24]] are withheld in both
-versions, their coarse verdicts printing; the other two pairs withhold
-nothing.
+the pass sides of [[online_ever]] and of [[online_late_no24]] are
+withheld in both versions, their coarse verdicts printing; the other
+two pairs withhold nothing.
+For [[online_ever]], a planned predictor, the reviewer's check by hand
+had passed the pair as graded, where every count of the difference
+group is five or more; the small count is with question~20 credited,
+where [[online_late]]'s pass side was already withheld, so the
+earlier outputs pinned nothing; the guard withholds by the rule, not
+by whether the count could be reached.
+
+Some regions of three nested online measures together are small, and
+they are safe only while no intersection or union of two online
+measures is printed.
+So only each measure's own margins print: no table and no sentence
+cross-tabulates two online measures, and a test fails if any table of
+the online part, or any summary line with a number, names two of them
+in one row ([[one_measure_per_row]]).
+
 The pass side of [[online_ovning]] with question~20 credited is
 withheld by its own check across the versions.
 Figures withheld were computed and given to the author outside the
@@ -11801,6 +11839,47 @@ def followup_line(label, name, results, identical):
     return f"- {label}, {name} (n={r['n']}): " + "; ".join(parts)
 
 
+def zoom_followup_reading(late, no24, adjusted, ovning):
+    """Return the summary's reading of the online follow-ups and
+    whether the late-period association with the number right is
+    robust to neither check.
+
+    `late` and `no24` hold per version the correlation of online_late
+    and of online_late_no24 with the number right and its interval,
+    `adjusted` the adjusted coefficient's interval, and `ovning`
+    whether online_ovning was tested.
+    """
+    def includes_zero(low, high):
+        return low <= 0 <= high
+
+    lines = ["", "Reading (post hoc, chosen after the results were known,"
+             " outside every family):"]
+    smaller = len(no24) == len(VERSIONS) and all(
+        abs(no24[s][0]) < abs(late[s][0]) and includes_zero(*no24[s][1:])
+        for s in VERSIONS)
+    if smaller:
+        lines.append(
+            "- Without the lecture of 24 November, the late-period"
+            " measure's correlation with the number right is smaller ("
+            + "; ".join(f"{no24[s][0]:.2f} against {late[s][0]:.2f}"
+                        f" {'with ' if s else ''}{label}"
+                        for s, label in VERSIONS.items())
+            + ") and its interval includes zero.")
+    unadjusted_free = all(includes_zero(*adjusted[s]) for s in VERSIONS)
+    if unadjusted_free:
+        lines.append("- Adjusted for labs passed, practice-exam attempts"
+                     " and page views, the late-period measure's"
+                     " coefficient for the number right has an interval"
+                     " that includes zero in both versions.")
+    if smaller and unadjusted_free:
+        lines.append("- So the late-period association with the number"
+                     " right is not robust to either check.")
+    if ovning:
+        lines.append("- online_ovning's figures are exploratory, one of"
+                     " several looks, with no q-value.")
+    return (lines if len(lines) > 2 else []), smaller and unadjusted_free
+
+
 def zoom_adjusted(df, suffix, main):
     """Return the fit of online_late adjusted for ENGAGEMENT in one
     version, its logistic term withheld where online_late's pass side
@@ -11868,9 +11947,10 @@ def zoom_followup_tables(df, out):
             rows, columns="lllll")
         lines += [followup_line(label, name, results, identical)
                   for name, _, _ in ZOOM_FOLLOWUP]
-    model_rows = []
+    model_rows, adjusted = [], {}
     for suffix, label in VERSIONS.items():
         fit = zoom_adjusted(df, suffix, main)
+        adjusted[suffix] = tuple(fit["ols"].conf_int().loc["online_late"])
         logit, ols = fit["logit"], fit["ols"]
         if "online_late" in fit["withheld"] or logit is None:
             odds = "withheld" if logit is not None else tex_escape(fit["note"])
@@ -11902,7 +11982,13 @@ def zoom_followup_tables(df, out):
         "tab:patterns-zoom-followup-models",
         ["Version", "$n$", "Odds ratio", "Coefficient", "EPV $\\geq 10$"],
         model_rows, columns="lrlll")
-    return "\n".join(lines) + "\n"
+    late = {suffix: bivariate(df, suffix, [("online_late", "zoom", 0)])[
+        "online_late"]["total"][:3] for suffix in VERSIONS}
+    no24 = {suffix: results[suffix]["online_late_no24"]["total"][:3]
+            for suffix in VERSIONS if "online_late_no24" in results[suffix]}
+    ovning = any("online_ovning" in results[suffix] for suffix in VERSIONS)
+    reading, not_robust = zoom_followup_reading(late, no24, adjusted, ovning)
+    return "\n".join(lines + reading) + "\n", not_robust
 @
 
 The guard for nested predictors as graded is checked on invented
@@ -11914,6 +12000,17 @@ The nested rule continues over the follow-ups: while a planned nested
 predictor prints its pass side with question~20 credited, no
 follow-up does; else only the first follow-up that its own check
 allows.
+The reading of the follow-ups says that the late-period measure's
+correlation with the number right is smaller without the lecture of
+24 November only when it is, with its interval including zero, in
+both versions; that the adjusted coefficient's interval includes zero
+only when it does in both; that the association is robust to neither
+only when both hold; and it never says that the finding rests on that
+lecture or is attenuated.
+No table and no summary line with a number names two online measures:
+a cross-tabulation of two of them could give a small region of the
+nested measures away ([[one_measure_per_row]], applied to every
+table of the end-to-end run).
 The follow-ups are checked end to end on an invented cohort: each
 table is a file of its own; a follow-up equal to an earlier predictor
 among the writers is printed as identical; a predictor with a value
@@ -11923,6 +12020,48 @@ prints its own; the odds ratio has one decimal; no $q$-value and no
 login is printed.
 
 <<test functions>>=
+def one_measure_per_row(directory, text):
+  """Fail if any online table row, or summary line with a number,
+  names two online measures: a cross-tabulation of two of them could
+  give a small region of the nested measures away."""
+  names = [name for name, _, _ in ZOOM_PREDICTORS + ZOOM_FOLLOWUP]
+  def measures(line):
+    found = set()
+    for name in sorted(names, key=len, reverse=True):
+      for spelling in (name, name.replace("_", "\\_")):
+        if spelling in line:
+          found.add(name)
+          line = line.replace(spelling, "")
+    return found, line
+  for table in directory.glob("zoom-*.tex"):
+    for line in table.read_text().splitlines():
+      if "&" in line and "identical to" not in line:
+        assert len(measures(line)[0]) <= 1, line
+  for line in text.splitlines():
+    found, rest = measures(line)
+    if len(found) > 1 and "identical to" not in line:
+      assert not re.search(r"\d", rest), line
+
+
+def test_the_reading_of_the_online_follow_ups():
+  late = {"": (0.2, 0.01, 0.39), "_q20": (0.22, 0.02, 0.4)}
+  no24 = {"": (0.11, -0.08, 0.3), "_q20": (0.14, -0.06, 0.32)}
+  adjusted = {"": (-0.09, 2.09), "_q20": (-0.01, 2.02)}
+  lines, not_robust = zoom_followup_reading(late, no24, adjusted, True)
+  assert not_robust
+  assert ("0.11 against 0.20 as graded; 0.14 against 0.22 with question"
+          " 20 credited") in lines[2]
+  assert "not robust to either check" in lines[4]
+  assert "exploratory, one of several looks" in lines[5]
+  text = " ".join(lines)
+  assert "rests" not in text and "attenuat" not in text
+  adjusted[""] = (0.1, 2.0)
+  lines, not_robust = zoom_followup_reading(late, no24, adjusted, False)
+  assert not not_robust and not any("Adjusted" in line for line in lines)
+  no24[""] = (0.25, 0.05, 0.4)
+  assert zoom_followup_reading(late, no24, adjusted, False) == ([], False)
+
+
 def test_nested_predictors_as_graded(monkeypatch):
   passed = [1.0, 0.0] * 31
   df = pd.DataFrame({"pass": passed, "pass_q20": passed,
@@ -11983,7 +12122,12 @@ def test_zoom_followups_end_to_end(tmp_path, monkeypatch):
   df["labs_done"] = rng.integers(0, 8, n).astype(float)
   df["practice_attempts"] = rng.integers(0, 6, n).astype(float)
   df["page_views"] = rng.integers(40, 400, n).astype(float)
-  text = zoom_followup_tables(df, str(tmp_path))
+  text, _ = zoom_followup_tables(df, str(tmp_path))
+  zoom_tables(df.assign(online_late_e=df["online_late"],
+                        online_ever_e=df["online_ever"],
+                        lectures_online_e=df["lectures_online"]),
+              str(tmp_path))
+  one_measure_per_row(tmp_path, text)
   for name in ("groups", "graded", "q20", "models"):
     table = (tmp_path / f"zoom-followup-{name}.tex").read_text()
     assert table.count("\\begin{table}") == 1
