@@ -2420,6 +2420,7 @@ def derive(data):
                      " disagree on who passed a terminal task by the"
                      " exam; stopping")
     add_school_variables(data, rows)
+    add_zoom_variables(data, rows)
     fieldnames = list(dict.fromkeys(key for row in rows for key in row))
     write_rows(os.path.join(data, "analysis.csv"), rows, fieldnames)
     print(f"analysis.csv: {len(rows)} students")
@@ -4772,7 +4773,8 @@ def verdict(graded, credited, kind):
             result += "; not robust to multiplicity"
         else:
             result += ", robust to multiplicity"
-        if graded["hypothesis"] in ("expl.", "add.", "sens.", "school"):
+        if graded["hypothesis"] in ("expl.", "add.", "sens.", "school",
+                                    "zoom"):
             result += " (exploratory)"
     return result
 
@@ -5106,6 +5108,8 @@ def analyse(data):
         text += terminal_table(df, out)
     if "school_gym" in df:
         text += schools_table(df, out)
+    if "online_late" in df:
+        text += zoom_tables(df, out)
     with open(os.path.join(out, "results.md"), "w") as outfile:
         outfile.write(text)
     print(f"wrote the tables and results.md to {out}")
@@ -9374,43 +9378,50 @@ def sensitivity_text(graded, credited, main, kind):
     return (f"{sign} as the primary; " if sign else "") + text
 
 
-def identical_resolution(df, name, resolution):
+def identical_resolution(df, name, resolution, resolutions=None):
     """Return the short name of the primary or of an earlier sensitivity
-    resolution that gives every student the same value of `name` as
-    `resolution` does, or None."""
+    resolution of `resolutions` (default SENSITIVITY) that gives every
+    student the same value of `name` as `resolution` does, or None."""
+    resolutions = resolutions or SENSITIVITY
     column = f"{name}_{resolution}"
     if column not in df:
         return None
     if df[column].equals(df[name]):
         return "primary"
     for earlier in itertools.takewhile(lambda r: r != resolution,
-                                       SENSITIVITY):
+                                       resolutions):
         if df[column].equals(df[f"{name}_{earlier}"]):
-            return SENSITIVITY[earlier].split(" (")[0]
+            return resolutions[earlier].split(" (")[0]
     return None
 
 
-def sensitivity_verdicts(df, primary):
+def sensitivity_verdicts(df, primary, names=None, resolutions=None,
+                         testable=None, hypothesis="school"):
     """Return {(predictor, resolution): {kind: verdict text}}; `primary`
-    is the pair of the primary results as graded and credited."""
+    is the pair of the primary results as graded and credited.  The
+    defaults are the school part's: REGISTER_PREDICTORS, SENSITIVITY and
+    `contrast_testable`."""
+    names = names or REGISTER_PREDICTORS
+    resolutions = resolutions or SENSITIVITY
+    testable = testable or contrast_testable
     wrote = df[df["pass"].notna()]
     verdicts = {}
-    for name in REGISTER_PREDICTORS:
-        for resolution in SENSITIVITY:
+    for name in names:
+        for resolution in resolutions:
             column = f"{name}_{resolution}"
-            same = identical_resolution(df, name, resolution)
+            same = identical_resolution(df, name, resolution, resolutions)
             if same:
                 verdicts[(name, resolution)] = {
                     kind: f"identical to the {same}"
                     for kind in ("pass", "total")}
                 continue
-            if column not in df or not contrast_testable(wrote, column):
+            if column not in df or not testable(wrote, column):
                 verdicts[(name, resolution)] = {
                     kind: "not tested, a group under ten"
                     for kind in ("pass", "total")}
                 continue
             graded, credited = (
-                bivariate(df, suffix, [(column, "school", 0)])[column]
+                bivariate(df, suffix, [(column, hypothesis, 0)])[column]
                 for suffix in VERSIONS)
             main = ((primary[0][name], primary[1][name])
                     if name in primary[0] else None)
@@ -9522,6 +9533,10 @@ every analysis.
 The alternative, a third row of missing writers in the small-cell
 gate, would withhold the whole pass side wherever few lack the
 predictor.
+The check concerns a two-valued predictor with writers who lack it;
+where every writer has a value, as for the online part
+(\cref{sec:zoom}), the count it protects is known to be none, and
+there is nothing to hide.
 
 <<constants>>=
 PIN_ORDERS = 400
@@ -9616,6 +9631,8 @@ def guard_pass_figures(df, results):
                          ].dropna()
             n1, n0 = int((rows[name] == 1).sum()), int((rows[name] == 0).sum())
             missing = len(wrote) - n1 - n0
+            if missing == 0 or result["measure"] != "RD":
+                continue
             pairs = feasible_pairs(n1, n0, missing, passed, number(effect),
                                    p < 0.05)
             kept = remaining_pairs(interval_shares(
@@ -10381,6 +10398,338 @@ there is no missing group.
 No direction is expected and no cause is claimed: being seen online
 stands for being online and identified, which changed over the course
 for reasons other than the students' participation.
+
+\subsection{Deriving the online variables}
+
+The derive stage reads the per-student file of the private repository
+only when the data directory holds its [[zoom/]] directory, so that
+the tests and a data directory without it are unaffected; where the
+directory is there, the stage stops if the file is missing, if its
+digest is not the one fixed here for the repository's commit db183d1,
+or if a consenting student is not in it, since every consenting
+student must have a value.
+The predictors are computed in both tiers: by e-mail or name, the
+primary ones, and by e-mail alone, with [[_e]] appended, for the
+sensitivity rows.
+
+<<constants>>=
+ZOOM_FILE = os.path.join("zoom", "per-student.csv")
+ZOOM_DIGEST = ("b68c1a3d43d823d716156fdf1320f0ee"
+               "f3a03d45d551ec5255f5ab08ce4b1543")
+ZOOM_TIERS = {"en": "", "e": "_e"}
+<<functions>>=
+def zoom_predictors(row, tier):
+    """Return (online_late, online_ever, lectures_online) of one
+    student's row of the per-student file, in `tier` (en or e)."""
+    lectures = int(row[f"n_lecture_{tier}"])
+    ever = lectures + int(row[f"n_ovning_{tier}"])
+    return (int(int(row[f"n_late_{tier}"]) >= 1), int(ever >= 1),
+            min(lectures, 2))
+
+
+def add_zoom_variables(data, rows, digest=ZOOM_DIGEST):
+    """Add the online variables to the derived `rows` if the data
+    directory has the zoom directory; return whether it had."""
+    if not os.path.isdir(os.path.join(data, "zoom")):
+        return False
+    path = os.path.join(data, ZOOM_FILE)
+    if not os.path.exists(path):
+        sys.exit(f"no {ZOOM_FILE} in the data directory; stopping")
+    with open(path, "rb") as zoom_file:
+        if hashlib.sha256(zoom_file.read()).hexdigest() != digest:
+            sys.exit(f"{ZOOM_FILE} differs from the file this analysis"
+                     f" fixes; stopping")
+    seen = {row["login"].strip().casefold(): row for row in read_rows(path)}
+    absent = sum(row["login"].casefold() not in seen for row in rows)
+    if absent:
+        sys.exit(f"{absent} consenting students are not in {ZOOM_FILE};"
+                 f" stopping")
+    for row in rows:
+        for tier, label in ZOOM_TIERS.items():
+            late, ever, lectures = zoom_predictors(
+                seen[row["login"].casefold()], tier)
+            row[f"online_late{label}"] = late
+            row[f"online_ever{label}"] = ever
+            row[f"lectures_online{label}"] = lectures
+    return True
+@
+
+The derivation is checked on an invented per-student file: the three
+predictors and their e-mail variants follow the counts, two lectures
+or more are 2, and a missing file, a changed digest or a consenting
+student absent from the file stops the stage; without the directory
+nothing is added.
+
+<<test functions>>=
+def zoom_file(tmp_path, counts):
+  """Write an invented per-student file from {login: (lectures,
+  övningar, late) by e-mail or name, the same by e-mail}."""
+  fields = ["login"] + [f"n_{kind}_{tier}" for tier in ("e", "en")
+                        for kind in ("lecture", "ovning", "late")]
+  rows = [{"login": login,
+           "n_lecture_en": en[0], "n_ovning_en": en[1], "n_late_en": en[2],
+           "n_lecture_e": e[0], "n_ovning_e": e[1], "n_late_e": e[2]}
+          for login, (en, e) in counts.items()]
+  (tmp_path / "zoom").mkdir(exist_ok=True)
+  write_rows(tmp_path / "zoom" / "per-student.csv", rows, fields)
+  return hashlib.sha256(
+    (tmp_path / "zoom" / "per-student.csv").read_bytes()).hexdigest()
+
+
+def test_the_online_variables(tmp_path):
+  rows = [{"login": f"stu00{i}"} for i in (1, 2, 3)]
+  assert not add_zoom_variables(tmp_path, rows)
+  digest = zoom_file(tmp_path, {
+    "stu001": ((3, 1, 1), (1, 1, 0)), "stu002": ((0, 1, 0), (0, 0, 0)),
+    "stu003": ((0, 0, 0), (0, 0, 0))})
+  assert add_zoom_variables(tmp_path, rows, digest)
+  first, second, third = rows
+  assert (first["online_late"], first["online_ever"],
+          first["lectures_online"]) == (1, 1, 2)
+  assert (first["online_late_e"], first["online_ever_e"],
+          first["lectures_online_e"]) == (0, 1, 1)
+  assert (second["online_late"], second["online_ever"],
+          second["lectures_online"]) == (0, 1, 0)
+  assert second["online_ever_e"] == 0
+  assert (third["online_late"], third["online_ever"],
+          third["lectures_online"]) == (0, 0, 0)
+
+
+def test_the_online_file_is_guarded(tmp_path):
+  rows = [{"login": "stu001"}, {"login": "stu002"}]
+  digest = zoom_file(tmp_path, {"stu001": ((1, 0, 1), (1, 0, 1))})
+  with pytest.raises(SystemExit, match="1 consenting students"):
+    add_zoom_variables(tmp_path, rows, digest)
+  with pytest.raises(SystemExit, match="differs"):
+    add_zoom_variables(tmp_path, rows[:1], "0" * 64)
+  (tmp_path / "zoom" / "per-student.csv").unlink()
+  with pytest.raises(SystemExit, match="per-student.csv"):
+    add_zoom_variables(tmp_path, rows[:1], digest)
+@
+
+\subsection{The online tables}
+
+The analyse stage writes the online tables, each to a file of its own
+in [[out]], as for the school part: [[zoom-groups.tex]], the writers
+at each value of each predictor, with the usual suppression;
+[[zoom-contrasts-graded.tex]] and [[zoom-contrasts-q20.tex]], the
+associations of the predictors tested, computed by [[bivariate]] over
+those alone, so that their $q$-values form the fourth family;
+[[zoom-untested.tex]], only when a predictor has fewer than ten
+writers at one of its values; and [[zoom-sensitivity.tex]], the coarse
+verdicts on the e-mail matches alone; and a section of
+[[results.md]].
+The ordinal predictor has no two-by-two table, so the small-cell gate
+of the binary ones (\cref{sec:analysis}) is extended to its table of
+values against passing: a cell of one to four in either version
+withholds its statistics against passing and against the number
+right, as for a binary one.
+The $p$-values against passing print as marks, as in the school part,
+and the guard of the pass figures runs; with no writer lacking a
+predictor it has nothing to protect.
+
+<<constants>>=
+ZOOM_PREDICTORS = [("online_late", "zoom", 0), ("online_ever", "zoom", 0),
+                   ("lectures_online", "zoom", 0)]
+ZOOM_SENSITIVITY = {"e": "e-mail only"}
+ZOOM_VALUES = {"online_late": ["not seen", "seen"],
+               "online_ever": ["not seen", "seen"],
+               "lectures_online": ["0", "1", "2 or more"]}
+ZOOM_LIMITS = [
+    "Limits:",
+    "- Exploratory, and added after the results of the other three"
+    " families were known.",
+    "- The measure is being seen online in Zoom, not attendance: the"
+    " teaching was hybrid, so 'not seen' mixes students in the room,"
+    " students absent and students online but not identified.",
+    "- Identification rose over the course (about two in five rows in"
+    " September, all rows with an e-mail address from 10 November), so"
+    " the measure is not the same across the course; the late period is"
+    " the least affected.",
+    "- The thresholds (ten minutes, thirty minutes around the scheduled"
+    " time) were set by the preparing agent and not varied; no minutes"
+    " are analysed.",
+    "- No direction is expected and no cause is claimed.",
+]
+<<functions>>=
+def zoom_testable(wrote, name):
+    """Return whether a predictor has ten writers at each value."""
+    values = range(len(ZOOM_VALUES[name.removesuffix("_e")]))
+    return all((wrote[name] == v).sum() >= MIN_SCHOOL_GROUP for v in values)
+
+
+def value_cells_small(df, name):
+    """Return whether the table of a predictor's values against passing
+    has a cell of one to four, in either version."""
+    for suffix in VERSIONS:
+        rows = df[[name, f"pass{suffix}"]].dropna()
+        for value in rows[name].unique():
+            group = rows[rows[name] == value][f"pass{suffix}"]
+            if {int((group == 1).sum()), int((group == 0).sum())} \
+                    & set(SMALL_COUNTS):
+                return True
+    return False
+
+
+def zoom_tables(df, out):
+    """Write the online tables, one file each, and return the summary
+    section's text."""
+    wrote = df[df["pass"].notna()]
+    path = os.path.join(out, "zoom-untested.tex")
+    if os.path.exists(path):
+        os.remove(path)
+    group_rows = []
+    for name, labels in ZOOM_VALUES.items():
+        counts = [int((wrote[name] == v).sum()) for v in range(len(labels))]
+        cells, total = suppressed_counts(counts)
+        group_rows += [[tex_escape(name), label, cell]
+                       for label, cell in zip(labels, cells)]
+        group_rows += [[tex_escape(name), "total", total], "midrule"]
+    write_table(
+        os.path.join(out, "zoom-groups.tex"),
+        f"Added on 2 December 2026: the {len(wrote)} consenting students"
+        f" who wrote, by whether they were seen online in Zoom (by"
+        f" e-mail or name) at a lecture or an övning from 26 October on,"
+        f" at any, and at how many lectures.  Seen online is not"
+        f" attendance: the teaching was hybrid, and many participants"
+        f" could not be identified, the more so early in the course.",
+        "tab:patterns-zoom-groups", ["Predictor", "Value", "Writers"],
+        group_rows[:-1])
+    tested = [p for p in ZOOM_PREDICTORS if zoom_testable(wrote, p[0])]
+    untested = [p[0] for p in ZOOM_PREDICTORS if p not in tested]
+    results = {}
+    for suffix in VERSIONS:
+        results[suffix] = bivariate(df, suffix, tested) if tested else {}
+        for name, result in results[suffix].items():
+            result["ranged"] = False
+            result["withheld"] = (result["withheld"]
+                                  or value_cells_small(df, name))
+    guard_pass_figures(df, results)
+    for suffix in VERSIONS:
+        write_table(
+            os.path.join(out, f"zoom-contrasts-{CONTRAST_FILES[suffix]}"
+                              f".tex"),
+            f"The online predictors with ten writers at each value against"
+            f" the exam outcome ({VERSIONS[suffix]}), as in the bivariate"
+            f" tables; their $q$-values form a fourth family of their own,"
+            f" added after the results of the other three were known, and"
+            f" every row is exploratory.  $q$, and $p$ against passing,"
+            f" print only as whether they are below 0.05, in both"
+            f" versions.",
+            f"tab:patterns-zoom{suffix}",
+            ["Predictor", "H", "$n$", "", "Pass: effect [CI]", "$p$",
+             "$q$", "", "Right: effect [CI]", "$p$", "$q$"],
+            bivariate_rows(results[suffix], suffix, marks=True,
+                           p_marks=True))
+    if untested:
+        write_table(
+            path,
+            "The online predictors not tested, since a value has fewer"
+            " than ten writers.",
+            "tab:patterns-zoom-untested", ["Predictor"],
+            [[tex_escape(name)] for name in untested], columns="l")
+    names = [name for name, _, _ in ZOOM_PREDICTORS]
+    verdicts = sensitivity_verdicts(
+        df, (results[""], results["_q20"]), names, ZOOM_SENSITIVITY,
+        zoom_testable, "zoom")
+    write_table(
+        os.path.join(out, "zoom-sensitivity.tex"),
+        "The online predictors on the e-mail matches alone, outside the"
+        " family and printed only as verdicts: whether the estimate as"
+        " graded has the primary's sign (where the primary's is printed)"
+        " and whether the association holds in both outcome versions.",
+        "tab:patterns-zoom-sensitivity",
+        ["Predictor", "Resolution", "Pass", "Right"],
+        [[tex_escape(name), ZOOM_SENSITIVITY[resolution],
+          texts["pass"], texts["total"]]
+         for (name, resolution), texts in verdicts.items()],
+        columns="llll")
+    return zoom_summary(group_rows, results, untested, verdicts)
+
+
+def zoom_summary(group_rows, results, untested, verdicts):
+    """Return the summary section of the online part."""
+    lines = ["", "## Addition: online participation (2026-12-02)", "",
+             "Seen online in Zoom (by e-mail or name), not attendance."
+             "  Writers by value:"]
+    lines += [f"- {row[0].replace(chr(92), '')}, {row[1]}: {plain(row[2])}"
+              for row in group_rows if row != "midrule"]
+    lines += ["", "Associations (fourth family, exploratory):"]
+    graded, credited = results[""], results["_q20"]
+    lines += [bivariate_line(name, graded[name], credited[name], marks=True)
+              for name in graded]
+    lines += [f"- zoom {name}: not tested, a value with fewer than ten"
+              f" writers" for name in untested]
+    lines += ["", "On the e-mail matches alone (verdicts only):"]
+    lines += [f"- {name}, {ZOOM_SENSITIVITY[resolution]}: pass"
+              f" {texts['pass']}; right {texts['total']}"
+              for (name, resolution), texts in verdicts.items()]
+    lines += ["", *ZOOM_LIMITS]
+    return "\n".join(lines) + "\n"
+@
+
+The tables are checked end to end on an invented cohort: each table
+is a file of its own, a predictor with a value under ten writers is
+listed as not tested, and its table is removed again on a run where
+every predictor is tested, the ordinal predictor with a small cell of
+values against passing is withheld, the $p$-values against passing are marks, the
+sensitivity rows hold verdicts and no figure, and the summary has its
+section and its limits.
+
+<<test functions>>=
+def test_zoom_tables_end_to_end(tmp_path, monkeypatch):
+  monkeypatch.setattr(exam_patterns, "BOOTSTRAP", 50)
+  n = 90
+  rng = np.random.default_rng(11)
+  graded = [1.0, 0.0] * 38 + [None] * 14
+  df = pd.DataFrame({"login": [f"stu{i:03d}" for i in range(n)],
+                     "pass": graded, "pass_q20": graded,
+                     "total_right": [x * 10 + 5 if x is not None else None
+                                     for x in graded]})
+  df["total_right_q20"] = df["total_right"]
+  df["online_late"] = rng.integers(0, 2, n).astype(float)
+  df["online_ever"] = [1.0] * 83 + [0.0] * 7
+  lectures = np.zeros(n)
+  lectures[[0, 2, 4, *range(1, 21, 2)]] = 2.0
+  lectures[31:31 + 21] = 1.0
+  df["lectures_online"] = lectures
+  for name in ("online_late", "online_ever", "lectures_online"):
+    df[f"{name}_e"] = df[name]
+  df.loc[::4, "online_late_e"] = 0.0
+  text = zoom_tables(df, str(tmp_path))
+  for table in tmp_path.glob("zoom-*.tex"):
+    assert table.read_text().count("\\begin{table}") == 1
+  untested = (tmp_path / "zoom-untested.tex").read_text()
+  assert "online\\_ever" in untested and "lectures" not in untested
+  graded_table = (tmp_path / "zoom-contrasts-graded.tex").read_text()
+  cells = {}
+  for line in graded_table.splitlines():
+    if line.strip().startswith(("online", "lectures")):
+      row = [c.strip() for c in line.rstrip(" \\").split("&")]
+      cells[row[0].replace("\\_", "_")] = row
+  assert set(cells) == {"online_late", "lectures_online"}
+  assert cells["online_late"][5] in ("$<0.05$", "$\\geq 0.05$")
+  assert cells["lectures_online"][4] == "--- [---, ---]"
+  sensitivity = (tmp_path / "zoom-sensitivity.tex").read_text()
+  assert not re.search(r"\d\.\d", sensitivity.split("\\midrule")[1])
+  assert "## Addition: online participation" in text
+  assert "not attendance" in text and "No direction" in text
+  assert "stu0" not in text + graded_table + untested + sensitivity
+  df["online_ever"] = df["online_late"]
+  zoom_tables(df, str(tmp_path))
+  assert not (tmp_path / "zoom-untested.tex").exists()
+
+
+def test_a_small_cell_of_an_ordinal_is_caught():
+  values = [0.0] * 31 + [1.0] * 31 + [2.0] * 14
+  passed = [1.0, 0.0] * 31 + [1.0] * 3 + [0.0] * 11
+  df = pd.DataFrame({"lectures_online": values, "pass": passed,
+                     "pass_q20": passed})
+  assert value_cells_small(df, "lectures_online")
+  df["pass"] = [1.0, 0.0] * (len(values) // 2)
+  df["pass_q20"] = df["pass"]
+  assert not value_cells_small(df, "lectures_online")
+@
 
 \section{The command line}
 
